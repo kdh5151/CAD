@@ -1061,7 +1061,7 @@
         <h3 id="statusModalTitle">도면 열기</h3>
         <button class="mini-link" id="btnStatusModalClose">✕</button>
       </div>
-      <div id="statusModalBody" style="font-size:12px;color:#cbd5e1;line-height:1.55;word-break:break-word;user-select:text;"></div>
+      <div id="statusModalBody" style="max-height:60vh;overflow-y:auto;white-space:pre-wrap;word-break:break-word;" style="font-size:12px;color:#cbd5e1;line-height:1.55;word-break:break-word;user-select:text;"></div>
     </div>
   </div>
 
@@ -3718,6 +3718,7 @@
           throw new Error(`libredwg HTTP ${probe.status} ${probe.statusText} (${location.href}) ${detail}`);
         }
         const mod = await import(jsUrl);
+        window.__dwgMod = mod;
         const { LibreDwg, Dwg_File_Type } = mod;
         const wasmDir = new URL("./libredwg/wasm/", location.href).href;
         const distDir = new URL("./libredwg/dist/", location.href).href;
@@ -3731,7 +3732,7 @@
           }
         }
         libreDwgFileType = Dwg_File_Type;
-        return { libredwg: libreDwgInstance, Dwg_File_Type };
+        return { libredwg: libreDwgInstance, Dwg_File_Type, dwgMod: window.__dwgMod || null };
       }
 
       function cleanMtext(raw) {
@@ -3958,7 +3959,7 @@
           }
         }
         // 2. Match extensionDictionary / xdictionary handle -> SPATIAL_FILTER
-        const xdictHandle = e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
+        const xdictHandle = e.ownerDictionaryHardId || e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
         if (xdictHandle && rawFilters.size) {
           const key = String(xdictHandle).toUpperCase();
           const sf = rawFilters.get(key);
@@ -3981,7 +3982,97 @@
 
       function collectSpatialFilters(db, libredwg, dwgPtr) {
         const filters = new Map();
-        // Scan db.objects / db.dictionaries for SPATIAL_FILTER records
+        const trace = [];
+        const safeHex = (v) => {
+          if (v == null) return "";
+          if (typeof v === "string") return v.trim().toUpperCase();
+          if (typeof v === "number" && Number.isFinite(v)) return v.toString(16).toUpperCase();
+          if (typeof v === "bigint") return v.toString(16).toUpperCase();
+          if (typeof v === "object" && v.value != null) return safeHex(v.value);
+          return "";
+        };
+
+        // Helper: extract raw Dwg_Object* list for SPATIAL_FILTER via libredwg WASM API
+        try {
+          const mod = window.__dwgMod || {};
+          const enumObj = mod.Dwg_Object_Type || mod.DwgObjectType || {};
+          let sfTypeVal = enumObj.SPATIAL_FILTER ?? enumObj.DWG_TYPE_SPATIAL_FILTER ?? null;
+          if (sfTypeVal == null && enumObj && typeof enumObj === "object") {
+            for (const [k, v] of Object.entries(enumObj)) {
+              if (/SPATIAL_FILTER/i.test(k)) { sfTypeVal = v; break; }
+            }
+          }
+          trace.push(`enum SPATIAL_FILTER=${sfTypeVal} (keys sample: ${Object.keys(enumObj).filter(k => /SPATIAL|FILTER|DICT/i.test(k)).join(",") || "none"})`);
+
+          if (libredwg && dwgPtr && typeof libredwg.dwg_getall_object_by_type === "function") {
+            const candidateTypes = sfTypeVal != null ? [sfTypeVal] : [];
+            if (!candidateTypes.length) {
+              // Common LibreDWG DWG_TYPE_SPATIAL_FILTER enum check won't run blind; log module keys
+              trace.push("mod keys: " + Object.keys(mod).filter(k => /type|obj|spatial|filter/i.test(k)).join(", "));
+            }
+            for (const tVal of candidateTypes) {
+              let arr = null;
+              try {
+                arr = libredwg.dwg_getall_object_by_type(dwgPtr, tVal);
+              } catch (e) {
+                trace.push(`dwg_getall_object_by_type(${tVal}) err: ${e && e.message}`);
+              }
+              const len = arr ? (arr.length ?? arr.size ?? 0) : 0;
+              trace.push(`raw SPATIAL_FILTER count=${len}`);
+              if (!arr || !len) continue;
+              const sampleKeys = [];
+              for (let i = 0; i < len; i++) {
+                const rawObj = arr[i];
+                if (!rawObj) continue;
+                let obj = rawObj;
+                if (typeof libredwg.dwg_object_to_object_tio === "function") {
+                  try { const tio = libredwg.dwg_object_to_object_tio(rawObj); if (tio) obj = tio; } catch (_) {}
+                } else if (typeof libredwg.dwg_object_to_object === "function") {
+                  try { const o2 = libredwg.dwg_object_to_object(rawObj); if (o2) obj = o2; } catch (_) {}
+                }
+                if (i === 0) {
+                  try { sampleKeys.push(...Object.keys(rawObj).slice(0, 12)); } catch (_) {}
+                  if (obj && obj !== rawObj) {
+                    try { sampleKeys.push("tio:" + Object.keys(obj).slice(0, 16).join(",")); } catch (_) {}
+                  }
+                }
+                const pts = (obj && (obj.points || obj.clip_points || obj.boundary_points)) ||
+                            (rawObj && (rawObj.points || rawObj.clip_points));
+                const enabled = obj ? (obj.is_clip_on ?? obj.clipEnabled ?? obj.display_boundary ?? 1) : 1;
+                if (enabled === 0 || enabled === false) continue;
+                const poly = normalizeClipPoly(pts);
+                if (!poly) continue;
+
+                // Walk owner handle chain up to INSERT (SPATIAL_FILTER -> ACAD_FILTER -> xdict -> INSERT)
+                const owners = [];
+                let cur = rawObj;
+                for (let hop = 0; hop < 4 && cur; hop++) {
+                  try {
+                    const hObj = (typeof libredwg.dwg_obj_get_handle_value === "function") ? libredwg.dwg_obj_get_handle_value(cur) : cur.handle;
+                    const h = safeHex(hObj);
+                    if (h) owners.push(h);
+                    if (typeof libredwg.dwg_object_object_get_ownerhandle_object === "function") {
+                      const nextRef = libredwg.dwg_object_object_get_ownerhandle_object(cur);
+                      if (!nextRef) break;
+                      cur = (typeof libredwg.dwg_ref_object === "function") ? (libredwg.dwg_ref_object(dwgPtr, nextRef) || nextRef) : nextRef;
+                    } else {
+                      break;
+                    }
+                  } catch (_) { break; }
+                }
+                for (const h of owners) {
+                  if (!filters.has(h)) filters.set(h, { poly, source: "raw" });
+                }
+                if (i < 3) trace.push(`SF[${i}] pts=${poly.length} owners=[${owners.join("->")}]`);
+              }
+              if (sampleKeys.length) trace.push("SF[0] keys: " + sampleKeys.join(", "));
+            }
+          }
+        } catch (err) {
+          trace.push("raw probe err: " + (err && err.message));
+        }
+
+        // Fallback: also scan converted db.objects / db.dictionaries
         try {
           const objSources = [];
           if (db && Array.isArray(db.objects)) objSources.push(db.objects);
@@ -3997,31 +4088,14 @@
                 if (o.clipEnabled === false || o.enabled === false || o.displayBoundary === 0) continue;
                 const poly = normalizeClipPoly(o.points || o.clipPoints || o.boundaryPoints);
                 if (!poly) continue;
-                const owner = o.ownerHandle || o.owner || o.parentHandle || o.handle;
-                if (owner != null) filters.set(String(owner).toUpperCase(), { poly });
+                const owner = safeHex(o.ownerHandle || o.owner || o.parentHandle || o.handle);
+                if (owner) filters.set(owner, { poly, source: "db" });
               }
             }
           }
         } catch (_) {}
 
-        // Optional probe of raw libredwg WASM API if available
-        try {
-          if (libredwg && dwgPtr && typeof libredwg.dwg_get_objects === "function") {
-            const rawObjs = libredwg.dwg_get_objects(dwgPtr);
-            if (Array.isArray(rawObjs)) {
-              for (const o of rawObjs) {
-                if (!o) continue;
-                const t = String(o.name || o.type || "").toUpperCase();
-                if (!t.includes("SPATIAL_FILTER")) continue;
-                const poly = normalizeClipPoly(o.points || (o.tio && o.tio.object && o.tio.object.points));
-                if (!poly) continue;
-                const owner = o.ownerhandle || o.ownerHandle || o.handle;
-                if (owner != null) filters.set(String(owner).toUpperCase(), { poly });
-              }
-            }
-          }
-        } catch (_) {}
-
+        window.__xclipTrace = trace;
         return filters;
       }
 
@@ -4337,6 +4411,10 @@
           diagLines.push(`XCLIP applied=${xclipAppliedCount}, filters=${spatialFilters.size}, clipped=${xclipClippedEntities}`);
         } catch (err) {
           diagLines.push("diag err: " + (err && err.message));
+        }
+        if (Array.isArray(window.__xclipTrace) && window.__xclipTrace.length) {
+          diagLines.push("--- XCLIP TRACE ---");
+          diagLines.push(...window.__xclipTrace);
         }
         window.__lastDwgDiag = diagLines.join("\n");
         return {
