@@ -3613,7 +3613,17 @@
         }
         const mod = await import(jsUrl);
         const { LibreDwg, Dwg_File_Type } = mod;
-        libreDwgInstance = await LibreDwg.create("./libredwg/wasm/");
+        const wasmDir = new URL("./libredwg/wasm/", location.href).href;
+        const distDir = new URL("./libredwg/dist/", location.href).href;
+        try {
+          libreDwgInstance = await LibreDwg.create(wasmDir);
+        } catch (e1) {
+          try {
+            libreDwgInstance = await LibreDwg.create(distDir);
+          } catch (e2) {
+            libreDwgInstance = await LibreDwg.create();
+          }
+        }
         libreDwgFileType = Dwg_File_Type;
         return { libredwg: libreDwgInstance, Dwg_File_Type };
       }
