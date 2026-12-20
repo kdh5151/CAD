@@ -870,7 +870,7 @@
           <path d="M3 21h18M4 17l7-14 7 14H4z"/>
           <circle cx="11" cy="13" r="1.5" fill="#38bdf8"/>
         </svg>
-        <span class="brand-title">PocketCAD</span>
+        <span class="brand-title">DDCAD</span>
         <span class="badge" id="badgeViewer">뷰어 · mm</span>
       </div>
 
@@ -3672,9 +3672,10 @@
           .replace(/\\P/gi, " ")
           .replace(/\\~|\\S[^;]*;|\\[ACFHQTWfhqtw][^;]*;|\\[LlOoKk]/g, "")
           .replace(/[{}]/g, "")
-          .replace(/%%c/gi, "Ø")
-          .replace(/%%d/gi, "°")
-          .replace(/%%p/gi, "±")
+          .replace(/%%c|%%248/gi, "Ø")
+          .replace(/%%d|%%176/gi, "°")
+          .replace(/%%p|%%241/gi, "±")
+          .replace(/%%[uo]/gi, "")
           .trim();
       }
 
@@ -3776,7 +3777,8 @@
               rec.frozen === true ||
               rec.isFrozen === true ||
               (rawColor < 0) ||
-              (typeof rec.flag === "number" && (rec.flag & 1) !== 0);
+              (typeof rec.flag === "number" && (rec.flag & 1) !== 0) ||
+              String(rec.name).trim().toLowerCase() === "defpoints";
             ensureLayer(rec.name, rawColor, !isOff);
           }
         }
@@ -3786,7 +3788,7 @@
         const addBlock = (name, rec) => {
           if (!name || !rec) return;
           const key = String(name);
-          if (key === "*Model_Space" || key === "*Paper_Space") return;
+          if (key === "*Model_Space" || key.startsWith("*Paper_Space") || rec.isLayout === true) return;
           blockMap.set(key, rec);
           blockMap.set(key.toLowerCase(), rec);
         };
@@ -3809,7 +3811,7 @@
         }
 
         function emitEntity(e, m, parentLayer, depth) {
-          if (!e || !e.type || e.isVisible === false || e.invisible === true || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
+          if (!e || !e.type || e.isVisible === false || e.isVisible === 0 || e.invisible === true || Number(e.invisible) === 1 || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
           const type = String(e.type).toUpperCase();
           const rawLayer = (e.layer || "0").toString().trim() || "0";
           const effectiveLayer = (rawLayer === "0" && parentLayer) ? parentLayer : rawLayer;
@@ -3936,6 +3938,8 @@
               parsedEntities.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot });
             }
           } else if ((type === "INSERT" || type === "DIMENSION") && depth < 8) {
+            const insLayer = layerMap.get(lid);
+            if (insLayer && !insLayer.visible) return;
             const blkName = e.name || e.blockName || e.block;
             if (!blkName) return;
             const rec = blockMap.get(String(blkName)) || blockMap.get(String(blkName).toLowerCase());
