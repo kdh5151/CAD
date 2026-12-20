@@ -134,7 +134,7 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
         } catch (e) {
           req.response.statusCode = HttpStatus.notFound;
           req.response.headers.set('Content-Type', 'text/plain; charset=utf-8');
-          req.response.write('Asset load failed for $reqPath: $e');
+          req.response.write('Asset load failed for ${req.uri.path}: $e');
         } finally {
           await req.response.close();
         }
