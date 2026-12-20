@@ -1,7 +1,7 @@
 name: pocketcad_2d_viewer
-description: Lightweight mobile 2D CAD DXF viewer with recent files, loupe measurement, layers, CTB preview, and 7 languages.
+description: Offline-ready mobile 2D CAD viewer supporting DWG (LibreDWG WASM) and DXF.
 publish_to: 'none'
-version: 2.0.0+2
+version: 3.0.0+3
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -21,3 +21,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/web/index.html
+    - assets/web/libredwg/

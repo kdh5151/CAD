@@ -42,26 +42,73 @@ class CadViewerScreen extends StatefulWidget {
 }
 
 class _CadViewerScreenState extends State<CadViewerScreen> {
-  late final WebViewController _controller;
+  WebViewController? _controller;
+  HttpServer? _localServer;
 
   @override
   void initState() {
     super.initState();
-    _controller = WebViewController()
+    _startLocalAssetServerAndWebView();
+  }
+
+  String _mimeType(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.html')) return 'text/html; charset=utf-8';
+    if (lower.endsWith('.js') || lower.endsWith('.mjs')) {
+      return 'application/javascript; charset=utf-8';
+    }
+    if (lower.endsWith('.wasm')) return 'application/wasm';
+    if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+    if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+    if (lower.endsWith('.svg')) return 'image/svg+xml';
+    if (lower.endsWith('.png')) return 'image/png';
+    return 'application/octet-stream';
+  }
+
+  Future<void> _startLocalAssetServerAndWebView() async {
+    // Local loopback HTTP server so WebAssembly (libredwg-web.wasm) and ES modules
+    // work 100% offline inside Android WebView without file:// CORS blocks.
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _localServer = server;
+
+    server.listen((HttpRequest req) async {
+      try {
+        var reqPath = req.uri.path;
+        if (reqPath == '/' || reqPath.isEmpty) reqPath = '/index.html';
+        final assetPath = 'assets/web$reqPath';
+        final data = await rootBundle.load(assetPath);
+        final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        req.response.headers.set('Content-Type', _mimeType(reqPath));
+        req.response.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+        req.response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+        req.response.add(bytes);
+      } catch (_) {
+        req.response.statusCode = HttpStatus.notFound;
+      } finally {
+        await req.response.close();
+      }
+    });
+
+    final url = 'http://127.0.0.1:${server.port}/index.html';
+    final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0F141C))
       ..addJavaScriptChannel(
         'CadFileBridge',
         onMessageReceived: (JavaScriptMessage msg) {
           if (msg.message == 'pick_dxf') {
-            _pickAndSendDxf();
+            _pickAndSendCadFile();
           }
         },
       )
-      ..loadFlutterAsset('assets/web/index.html');
+      ..loadRequest(Uri.parse(url));
+
+    if (mounted) {
+      setState(() => _controller = controller);
+    }
   }
 
-  Future<void> _pickAndSendDxf() async {
+  Future<void> _pickAndSendCadFile() async {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
@@ -72,13 +119,13 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       final file = result.files.first;
       final bytes = file.bytes ??
           (file.path != null ? await File(file.path!).readAsBytes() : null);
-      if (bytes == null) return;
+      if (bytes == null || _controller == null) return;
 
       final b64 = base64Encode(bytes);
       final safeName = jsonEncode(file.name);
       final safeB64 = jsonEncode(b64);
 
-      await _controller.runJavaScript(
+      await _controller!.runJavaScript(
         'window.onNativeDxfLoaded && window.onNativeDxfLoaded($safeName, $safeB64);',
       );
     } catch (_) {
@@ -87,10 +134,19 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
   }
 
   @override
+  void dispose() {
+    _localServer?.close(force: true);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = _controller;
     return Scaffold(
       body: SafeArea(
-        child: WebViewWidget(controller: _controller),
+        child: controller == null
+            ? const Center(child: CircularProgressIndicator())
+            : WebViewWidget(controller: controller),
       ),
     );
   }

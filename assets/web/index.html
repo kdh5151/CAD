@@ -755,7 +755,7 @@
     }
     .home-cta-row {
       display: grid;
-      grid-template-columns: 1.4fr 1fr;
+      grid-template-columns: 1fr;
       gap: 8px;
     }
     .home-btn {
@@ -876,7 +876,7 @@
 
       <div class="top-actions">
         <button id="btnOpenHome" class="chip-btn open-btn" title="파일 열기 / 최근 파일">파일</button>
-        <input type="file" id="dxfFileInput" accept=".dxf,.DXF,text/plain,*/*" style="display:none;" />
+        <input type="file" id="dxfFileInput" accept=".dxf,.dwg,.DXF,.DWG,*/*" style="display:none;" />
         <button id="btnUndo" class="chip-btn icon-only" title="실행취소 (Ctrl+Z)" disabled>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>
@@ -1045,8 +1045,7 @@
       </div>
 
       <div class="home-cta-row">
-        <button class="home-btn primary" id="btnPickDxf">DXF 파일 열기</button>
-        <button class="home-btn" id="btnLoadSample">샘플 도면</button>
+        <button class="home-btn primary" id="btnPickDxf">DWG / DXF 파일 열기</button>
       </div>
 
       <div class="home-sec-label" id="lblRecentTitle">최근 열어본 파일</div>
@@ -1104,7 +1103,9 @@
           snapGridLbl: "그리드",
           fileBtn: "파일",
           homeTitle: "도면 열기",
-          pickDxf: "DXF 파일 열기",
+          pickDxf: "DWG / DXF 파일 열기",
+          dwgLoading: "DWG 도면 변환 중...",
+          toastDwgErr: "DWG 파일을 여는 중 오류가 발생했습니다",
           loadSample: "샘플 도면",
           recentTitle: "최근 열어본 파일",
           recentEmpty: "아직 열어본 파일이 없습니다.",
@@ -1176,7 +1177,9 @@
           snapGridLbl: "GRID",
           fileBtn: "File",
           homeTitle: "Open Drawing",
-          pickDxf: "Open DXF File",
+          pickDxf: "Open DWG / DXF",
+          dwgLoading: "Parsing DWG drawing...",
+          toastDwgErr: "Failed to open DWG file",
           loadSample: "Sample",
           recentTitle: "Recent Files",
           recentEmpty: "No recent files yet.",
@@ -1248,7 +1251,9 @@
           snapGridLbl: "グリッド",
           fileBtn: "ファイル",
           homeTitle: "図面を開く",
-          pickDxf: "DXFを開く",
+          pickDxf: "DWG / DXFを開く",
+          dwgLoading: "DWG図面を変換中...",
+          toastDwgErr: "DWGファイルの読み込みに失敗しました",
           loadSample: "サンプル",
           recentTitle: "最近開いたファイル",
           recentEmpty: "最近開いたファイルはありません。",
@@ -1320,7 +1325,9 @@
           snapGridLbl: "网格",
           fileBtn: "文件",
           homeTitle: "打开图纸",
-          pickDxf: "打开 DXF 文件",
+          pickDxf: "打开 DWG / DXF",
+          dwgLoading: "正在解析 DWG 图纸...",
+          toastDwgErr: "打开 DWG 文件失败",
           loadSample: "示例图纸",
           recentTitle: "最近打开的文件",
           recentEmpty: "暂无最近文件。",
@@ -1392,7 +1399,9 @@
           snapGridLbl: "LƯỚI",
           fileBtn: "Tệp",
           homeTitle: "Mở bản vẽ",
-          pickDxf: "Mở tệp DXF",
+          pickDxf: "Mở tệp DWG / DXF",
+          dwgLoading: "Đang đọc bản vẽ DWG...",
+          toastDwgErr: "Lỗi khi mở tệp DWG",
           loadSample: "Bản vẽ mẫu",
           recentTitle: "Tệp gần đây",
           recentEmpty: "Chưa có tệp gần đây.",
@@ -1464,7 +1473,9 @@
           snapGridLbl: "СЕТКА",
           fileBtn: "Файл",
           homeTitle: "Открыть чертёж",
-          pickDxf: "Открыть DXF",
+          pickDxf: "Открыть DWG / DXF",
+          dwgLoading: "Загрузка DWG чертежа...",
+          toastDwgErr: "Ошибка открытия DWG файла",
           loadSample: "Образец",
           recentTitle: "Недавние файлы",
           recentEmpty: "Нет недавних файлов.",
@@ -1536,7 +1547,9 @@
           snapGridLbl: "RED",
           fileBtn: "Archivo",
           homeTitle: "Abrir plano",
-          pickDxf: "Abrir DXF",
+          pickDxf: "Abrir DWG / DXF",
+          dwgLoading: "Procesando plano DWG...",
+          toastDwgErr: "Error al abrir el archivo DWG",
           loadSample: "Ejemplo",
           recentTitle: "Archivos recientes",
           recentEmpty: "Aún no hay archivos recientes.",
@@ -3452,7 +3465,7 @@
       const btnOpenHome = document.getElementById("btnOpenHome");
       const btnHomeClose = document.getElementById("btnHomeClose");
       const btnPickDxf = document.getElementById("btnPickDxf");
-      const btnLoadSample = document.getElementById("btnLoadSample");
+      // Sample button removed per user request
       const recentList = document.getElementById("recentList");
       const dxfFileInput = document.getElementById("dxfFileInput");
 
@@ -3503,7 +3516,7 @@
           const row = document.createElement("div");
           row.className = "recent-item";
           row.innerHTML = `
-            <div class="recent-icon">DXF</div>
+            <div class="recent-icon">${String(item.name).toLowerCase().endsWith(".dwg") ? "DWG" : "DXF"}</div>
             <div class="recent-meta">
               <div class="recent-name"></div>
               <div class="recent-sub">${item.date} · ${item.entCount} ${t.entUnit} · ${item.layCount} ${t.layUnit}</div>
@@ -3572,14 +3585,149 @@
         }
       }
 
+
+      // ---- Offline LibreDWG WASM Loader (for .dwg files) ----
+      let libreDwgInstance = null;
+      let libreDwgFileType = null;
+
+      async function getLibreDwg() {
+        if (libreDwgInstance) return { libredwg: libreDwgInstance, Dwg_File_Type: libreDwgFileType };
+        const mod = await import("./libredwg/libredwg-web.js");
+        const { LibreDwg, Dwg_File_Type } = mod;
+        libreDwgInstance = await LibreDwg.create("./libredwg/");
+        libreDwgFileType = Dwg_File_Type;
+        return { libredwg: libreDwgInstance, Dwg_File_Type };
+      }
+
+      function convertDwgDb(db) {
+        const layerMap = new Map();
+        const parsedEntities = [];
+
+        function ensureLayer(name, aci = 7) {
+          const id = (name || "0").toString().trim() || "0";
+          if (!layerMap.has(id)) {
+            layerMap.set(id, { id, name: id, color: aciToHex(aci), visible: true });
+          }
+          return id;
+        }
+
+        // Extract LAYER table if present
+        const layerRecords = db && db.tables && db.tables.LAYER && db.tables.LAYER.entries;
+        if (Array.isArray(layerRecords)) {
+          for (const rec of layerRecords) {
+            if (rec && rec.name) ensureLayer(rec.name, rec.colorIndex || rec.color || 7);
+          }
+        }
+
+        const ents = (db && Array.isArray(db.entities)) ? db.entities : [];
+        for (const e of ents) {
+          if (!e || !e.type) continue;
+          const type = String(e.type).toUpperCase();
+          const lid = ensureLayer(e.layer || "0", e.colorIndex || e.color || 7);
+
+          if (type === "LINE" && e.startPoint && e.endPoint) {
+            parsedEntities.push({
+              layer: lid, type: "line",
+              x1: Number(e.startPoint.x) || 0, y1: Number(e.startPoint.y) || 0,
+              x2: Number(e.endPoint.x) || 0, y2: Number(e.endPoint.y) || 0
+            });
+          } else if (type === "CIRCLE" && e.center && e.radius > 0) {
+            parsedEntities.push({
+              layer: lid, type: "circle",
+              cx: Number(e.center.x) || 0, cy: Number(e.center.y) || 0,
+              r: Number(e.radius) || 0
+            });
+          } else if (type === "ARC" && e.center && e.radius > 0) {
+            const sDeg = (Number(e.startAngle) || 0) * (180 / Math.PI);
+            const eDeg = (Number(e.endAngle) || Math.PI / 2) * (180 / Math.PI);
+            parsedEntities.push({
+              layer: lid, type: "arc",
+              cx: Number(e.center.x) || 0, cy: Number(e.center.y) || 0,
+              r: Number(e.radius) || 0,
+              startDeg: sDeg, endDeg: eDeg
+            });
+          } else if ((type === "LWPOLYLINE" || type === "POLYLINE") && Array.isArray(e.vertices)) {
+            const pts = e.vertices.filter(v => v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.y)));
+            for (let k = 0; k + 1 < pts.length; k++) {
+              parsedEntities.push({
+                layer: lid, type: "line",
+                x1: Number(pts[k].x), y1: Number(pts[k].y),
+                x2: Number(pts[k + 1].x), y2: Number(pts[k + 1].y)
+              });
+            }
+            const isClosed = !!(e.flag & 1) || !!e.closed;
+            if (isClosed && pts.length > 2) {
+              const last = pts[pts.length - 1];
+              parsedEntities.push({
+                layer: lid, type: "line",
+                x1: Number(last.x), y1: Number(last.y),
+                x2: Number(pts[0].x), y2: Number(pts[0].y)
+              });
+            }
+          }
+        }
+        return {
+          layers: Array.from(layerMap.values()),
+          entities: parsedEntities
+        };
+      }
+
+      function applyLoadedDrawing(name, parsed) {
+        if (!parsed.entities.length) {
+          showToast(i18n[lang].toastDxfEmpty);
+          return false;
+        }
+        layers = parsed.layers.length ? parsed.layers : [{ id: "0", name: "0", color: "#e8eef7", visible: true }];
+        entities = parsed.entities;
+        currentFileName = name;
+        measurements = [];
+        pendingStart = null;
+        areaPolygons = [];
+        pendingAreaPts = [];
+        angleMeas = [];
+        pendingAnglePts = [];
+        highlightedMeasId = null;
+        historyPast = [];
+        historyFuture = [];
+        updateUndoButtons();
+        updateMeasureCard();
+        renderLayers();
+        homeModal.classList.remove("open");
+        fitView();
+        showToast(`${i18n[lang].toastDxfOk}: ${name}`);
+        return true;
+      }
+
+      async function loadDwgBytes(name, uint8Array) {
+        let dwgPtr = null;
+        try {
+          showToast(i18n[lang].dwgLoading);
+          const { libredwg, Dwg_File_Type } = await getLibreDwg();
+          dwgPtr = libredwg.dwg_read_data(uint8Array.buffer.slice(uint8Array.byteOffset, uint8Array.byteOffset + uint8Array.byteLength), Dwg_File_Type.DWG);
+          const db = libredwg.convert(dwgPtr);
+          const parsed = convertDwgDb(db);
+          applyLoadedDrawing(name, parsed);
+        } catch (err) {
+          showToast(i18n[lang].toastDwgErr);
+        } finally {
+          if (dwgPtr && libreDwgInstance && typeof libreDwgInstance.dwg_free === "function") {
+            try { libreDwgInstance.dwg_free(dwgPtr); } catch (_) {}
+          }
+        }
+      }
+
       // Hook called directly by Flutter Android app after native file picker
       window.onNativeDxfLoaded = function(name, base64Text) {
         try {
           const bin = atob(base64Text);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const text = new TextDecoder("utf-8").decode(bytes);
-          loadDxfText(name, text, true);
+          if (String(name).toLowerCase().endsWith(".dwg")) {
+            loadDwgBytes(name, bytes);
+          } else {
+            const text = new TextDecoder("utf-8").decode(bytes);
+            loadDxfText(name, text, true);
+          }
         } catch (e) {
           showToast(i18n[lang].toastDxfErr);
         }
@@ -3607,33 +3755,20 @@
       dxfFileInput.addEventListener("change", (ev) => {
         const file = ev.target.files && ev.target.files[0];
         if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          loadDxfText(file.name, String(reader.result || ""), true);
-        };
-        reader.onerror = () => showToast(i18n[lang].toastDxfErr);
-        reader.readAsText(file);
+        if (file.name.toLowerCase().endsWith(".dwg")) {
+          const reader = new FileReader();
+          reader.onload = () => loadDwgBytes(file.name, new Uint8Array(reader.result));
+          reader.onerror = () => showToast(i18n[lang].toastDwgErr);
+          reader.readAsArrayBuffer(file);
+        } else {
+          const reader = new FileReader();
+          reader.onload = () => loadDxfText(file.name, String(reader.result || ""), true);
+          reader.onerror = () => showToast(i18n[lang].toastDxfErr);
+          reader.readAsText(file);
+        }
       });
 
-      btnLoadSample.addEventListener("click", () => {
-        layers = JSON.parse(JSON.stringify(sampleLayers));
-        entities = JSON.parse(JSON.stringify(sampleEntities));
-        currentFileName = "Sample_Plate.dxf";
-        measurements = [];
-        pendingStart = null;
-        areaPolygons = [];
-        pendingAreaPts = [];
-        angleMeas = [];
-        pendingAnglePts = [];
-        highlightedMeasId = null;
-        historyPast = [];
-        historyFuture = [];
-        updateUndoButtons();
-        updateMeasureCard();
-        renderLayers();
-        homeModal.classList.remove("open");
-        fitView();
-      });
+
 
       // ---- Pointer / Touch Interactions ----
       function getLocalPos(ev) {
