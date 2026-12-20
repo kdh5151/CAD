@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -47,7 +50,40 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0F141C))
+      ..addJavaScriptChannel(
+        'CadFileBridge',
+        onMessageReceived: (JavaScriptMessage msg) {
+          if (msg.message == 'pick_dxf') {
+            _pickAndSendDxf();
+          }
+        },
+      )
       ..loadFlutterAsset('assets/web/index.html');
+  }
+
+  Future<void> _pickAndSendDxf() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final bytes = file.bytes ??
+          (file.path != null ? await File(file.path!).readAsBytes() : null);
+      if (bytes == null) return;
+
+      final b64 = base64Encode(bytes);
+      final safeName = jsonEncode(file.name);
+      final safeB64 = jsonEncode(b64);
+
+      await _controller.runJavaScript(
+        'window.onNativeDxfLoaded && window.onNativeDxfLoaded($safeName, $safeB64);',
+      );
+    } catch (_) {
+      // Keep viewer responsive if user cancels or read fails
+    }
   }
 
   @override

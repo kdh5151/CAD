@@ -1,7 +1,7 @@
 name: pocketcad_2d_viewer
-description: Lightweight mobile 2D CAD viewer with loupe measurement, layers, CTB preview, and 7 languages.
+description: Lightweight mobile 2D CAD DXF viewer with recent files, loupe measurement, layers, CTB preview, and 7 languages.
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   webview_flutter: ^4.8.0
+  file_picker: ^8.1.2
 
 dev_dependencies:
   flutter_test:
