@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 
 env:
-  # 원하시는 어플 이름을 큰따옴표 안에 적으세요.
   APP_NAME: "DDCAD"
 
 jobs:
@@ -47,15 +46,40 @@ jobs:
             cp /tmp/my_backup/main.dart lib/main.dart
           fi
 
-      - name: Set custom app name and allow local loopback server
+      - name: Set custom app name, local server, and DWG/DXF intent filters
         run: |
           sed -i "s/android:label=\"[^\"]*\"/android:label=\"${APP_NAME}\"/g" android/app/src/main/AndroidManifest.xml
           if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
             sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
           fi
+          python3 - << 'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, "r", encoding="utf-8").read()
+          if "pathPattern=\".*\\.dwg\"" not in s:
+              intent = '''
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.dwg" />
+                <data android:pathPattern=".*\\.DWG" />
+                <data android:pathPattern=".*\\.dxf" />
+                <data android:pathPattern=".*\\.DXF" />
+            </intent-filter>
+          '''
+              s = s.replace("</activity>", intent + "\n        </activity>", 1)
+              open(p, "w", encoding="utf-8").write(s)
+          PY
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Generate launcher icons
+        run: dart run flutter_launcher_icons
 
       - name: Build release APK
         run: flutter build apk --release
