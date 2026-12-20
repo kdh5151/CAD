@@ -1837,39 +1837,57 @@
       }
 
       function computeBounds() {
-        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        const xs = [];
+        const ys = [];
         function inc(x, y) {
           if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
+          if (Math.abs(x) > 1e8 || Math.abs(y) > 1e8) return;
+          xs.push(x);
+          ys.push(y);
         }
-        for (const e of entities) {
+        const stride = entities.length > 30000 ? Math.ceil(entities.length / 15000) : 1;
+        for (let i = 0; i < entities.length; i += stride) {
+          const e = entities[i];
           if (e.type === "line" || e.type === "dim") {
             inc(e.x1, e.y1); inc(e.x2, e.y2);
           } else if (e.type === "rect") {
             inc(e.x, e.y); inc(e.x + e.w, e.y + e.h);
-          } else if (e.type === "circle") {
-            inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
-          } else if (e.type === "arc") {
-            inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
+          } else if (e.type === "circle" || e.type === "arc") {
+            if (Number.isFinite(e.r) && Math.abs(e.r) < 1e7) {
+              inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
+            }
           } else if (e.type === "text") {
             inc(e.x, e.y);
           }
         }
-        if (!Number.isFinite(minX)) {
+        if (!xs.length) {
           drawBounds = { minX: -100, maxX: 100, minY: -75, maxY: 75 };
-        } else {
-          const dx = Math.max(1, maxX - minX);
-          const dy = Math.max(1, maxY - minY);
-          drawBounds = {
-            minX: minX - dx * 0.08,
-            maxX: maxX + dx * 0.08,
-            minY: minY - dy * 0.08,
-            maxY: maxY + dy * 0.08
-          };
+          return;
         }
+        xs.sort((a, b) => a - b);
+        ys.sort((a, b) => a - b);
+        let minX = xs[0], maxX = xs[xs.length - 1];
+        let minY = ys[0], maxY = ys[ys.length - 1];
+        if (xs.length >= 20) {
+          const lo = Math.floor(xs.length * 0.03);
+          const hi = Math.min(xs.length - 1, Math.ceil(xs.length * 0.97));
+          const cMinX = xs[lo], cMaxX = xs[hi];
+          const cMinY = ys[lo], cMaxY = ys[hi];
+          const fullW = Math.max(1, maxX - minX);
+          const fullH = Math.max(1, maxY - minY);
+          const coreW = Math.max(1, cMaxX - cMinX);
+          const coreH = Math.max(1, cMaxY - cMinY);
+          if (fullW > coreW * 3) { minX = cMinX; maxX = cMaxX; }
+          if (fullH > coreH * 3) { minY = cMinY; maxY = cMaxY; }
+        }
+        const dx = Math.max(1, maxX - minX);
+        const dy = Math.max(1, maxY - minY);
+        drawBounds = {
+          minX: minX - dx * 0.08,
+          maxX: maxX + dx * 0.08,
+          minY: minY - dy * 0.08,
+          maxY: maxY + dy * 0.08
+        };
       }
 
       function fitView() {
@@ -1880,7 +1898,7 @@
         const pad = 56;
         const zx = (w - pad) / bw;
         const zy = (h - pad) / bh;
-        zoom = Math.max(0.0005, Math.min(200, Math.min(zx, zy)));
+        zoom = Math.max(0.00001, Math.min(200, Math.min(zx, zy)));
         camX = (drawBounds.minX + drawBounds.maxX) / 2;
         camY = (drawBounds.minY + drawBounds.maxY) / 2;
         render();
@@ -3605,7 +3623,7 @@
           fitView();
           if (saveToRecent) addRecentFile(name, text, entities.length, layers.length);
           renderRecentList();
-          showToast(`${i18n[lang].toastDxfOk}: ${name}`);
+          showToast(`${i18n[lang].toastDxfOk}: ${name} (${entities.length.toLocaleString()})`);
         } catch (err) {
           showToast(i18n[lang].toastDxfErr);
         }
@@ -3698,6 +3716,12 @@
         const sinHalf = Math.sin(theta / 2);
         if (Math.abs(sinHalf) < 1e-6) return;
         const radius = Math.abs(chord / (2 * sinHalf));
+        if (!Number.isFinite(radius) || radius > chord * 50) {
+          const a = matApply(m, p1.x, p1.y);
+          const c = matApply(m, p2.x, p2.y);
+          out.push({ layer: lid, type: "line", x1: a.x, y1: a.y, x2: c.x, y2: c.y });
+          return;
+        }
         const mx = (p1.x + p2.x) / 2;
         const my = (p1.y + p2.y) / 2;
         const h = radius * Math.cos(theta / 2);
