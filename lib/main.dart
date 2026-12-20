@@ -24,7 +24,7 @@ class PocketCadApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PocketCAD 2D',
+      title: 'DDCAD',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF0F141C),
@@ -48,7 +48,7 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
   @override
   void initState() {
     super.initState();
-    _startLocalAssetServerAndWebView();
+    _initViewer();
   }
 
   String _mimeType(String path) {
@@ -65,31 +65,7 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
     return 'application/octet-stream';
   }
 
-  Future<void> _startLocalAssetServerAndWebView() async {
-    // Local loopback HTTP server so WebAssembly (libredwg-web.wasm) and ES modules
-    // work 100% offline inside Android WebView without file:// CORS blocks.
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _localServer = server;
-
-    server.listen((HttpRequest req) async {
-      try {
-        var reqPath = req.uri.path;
-        if (reqPath == '/' || reqPath.isEmpty) reqPath = '/index.html';
-        final assetPath = 'assets/web$reqPath';
-        final data = await rootBundle.load(assetPath);
-        final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-        req.response.headers.set('Content-Type', _mimeType(reqPath));
-        req.response.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-        req.response.headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
-        req.response.add(bytes);
-      } catch (_) {
-        req.response.statusCode = HttpStatus.notFound;
-      } finally {
-        await req.response.close();
-      }
-    });
-
-    final url = 'http://127.0.0.1:${server.port}/index.html';
+  Future<void> _initViewer() async {
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0F141C))
@@ -100,8 +76,34 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
             _pickAndSendCadFile();
           }
         },
-      )
-      ..loadRequest(Uri.parse(url));
+      );
+
+    try {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _localServer = server;
+
+      server.listen((HttpRequest req) async {
+        try {
+          var reqPath = req.uri.path;
+          if (reqPath == '/' || reqPath.isEmpty) reqPath = '/index.html';
+          final data = await rootBundle.load('assets/web$reqPath');
+          final bytes =
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+          req.response.headers.set('Content-Type', _mimeType(reqPath));
+          req.response.add(bytes);
+        } catch (_) {
+          req.response.statusCode = HttpStatus.notFound;
+        } finally {
+          await req.response.close();
+        }
+      });
+
+      await controller
+          .loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
+    } catch (_) {
+      // Fallback: never hang on spinner if local loopback server fails
+      await controller.loadFlutterAsset('assets/web/index.html');
+    }
 
     if (mounted) {
       setState(() => _controller = controller);
