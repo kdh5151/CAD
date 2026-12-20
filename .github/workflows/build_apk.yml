@@ -1,9 +1,12 @@
-name: Build Android APK
+name: DD
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+env:
+  APP_NAME: "PocketCAD 2D"
 
 jobs:
   build:
@@ -35,6 +38,10 @@ jobs:
             cp /tmp/my_backup/pubspec.yaml .
             cp /tmp/my_backup/main.dart lib/main.dart
           fi
+
+      - name: Set custom Android app name
+        run: |
+          sed -i "s/android:label=\"[^\"]*\"/android:label=\"${APP_NAME}\"/g" android/app/src/main/AndroidManifest.xml
 
       - name: Install dependencies
         run: flutter pub get
