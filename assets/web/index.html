@@ -2085,8 +2085,10 @@
       }
 
       function drawEntities() {
+        const layerById = new Map();
+        for (const l of layers) layerById.set(l.id, l);
         for (const e of entities) {
-          const layer = layers.find(l => l.id === e.layer);
+          const layer = layerById.get(e.layer);
           if (!layer || !layer.visible) continue;
 
           ctx.save();
@@ -2136,7 +2138,7 @@
             if (px >= 5.5 && px <= 90) {
               const p = worldToScreen(e.x, e.y);
               ctx.font = `${Math.round(px)}px sans-serif`;
-              ctx.fillStyle = color;
+              ctx.fillStyle = isHoverLay ? "#f87171" : layer.color;
               ctx.textBaseline = "bottom";
               ctx.fillText(e.text, p.x, p.y);
             }
