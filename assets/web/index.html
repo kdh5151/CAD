@@ -2106,63 +2106,129 @@
       }
 
       function drawEntities() {
+        const { w, h } = getCanvasSize();
+        const pad = 20 / zoom;
+        const minWx = camX - w / (2 * zoom) - pad;
+        const maxWx = camX + w / (2 * zoom) + pad;
+        const minWy = camY - h / (2 * zoom) - pad;
+        const maxWy = camY + h / (2 * zoom) + pad;
+        const halfW = w / 2;
+        const halfH = h / 2;
+        const lw = zoom < 0.05 ? 0.75 : 1.0;
+        const hoverLw = 2.2;
+        const minSegPx2 = entities.length > 5000 ? 0.45 : 0.0;
+
         const layerById = new Map();
         for (const l of layers) layerById.set(l.id, l);
-        for (const e of entities) {
+
+        // Batch solid line segments by color -> 1 stroke() per color (20-50x faster on Android)
+        const lineBatches = new Map();
+        const centerLines = [];
+        const otherEntities = [];
+        const isLayoff = mode === "layoff";
+
+        for (let i = 0; i < entities.length; i++) {
+          const e = entities[i];
           const layer = layerById.get(e.layer);
           if (!layer || !layer.visible) continue;
 
-          ctx.save();
-          const isHoverLay = mode === "layoff" && hoveredLayerId === e.layer;
-          ctx.strokeStyle = isHoverLay ? "#f87171" : layer.color;
+          if (e.type === "line") {
+            const x1 = e.x1, y1 = e.y1, x2 = e.x2, y2 = e.y2;
+            if ((x1 < minWx && x2 < minWx) || (x1 > maxWx && x2 > maxWx) ||
+                (y1 < minWy && y2 < minWy) || (y1 > maxWy && y2 > maxWy)) continue;
+            const sx1 = (x1 - camX) * zoom + halfW;
+            const sy1 = halfH - (y1 - camY) * zoom;
+            const sx2 = (x2 - camX) * zoom + halfW;
+            const sy2 = halfH - (y2 - camY) * zoom;
+            const dx = sx2 - sx1, dy = sy2 - sy1;
+            if (minSegPx2 > 0 && (dx * dx + dy * dy) < minSegPx2) continue;
 
-          if (e.type === "rect") {
-            const p1 = worldToScreen(e.x, e.y);
-            const p2 = worldToScreen(e.x + e.w, e.y + e.h);
-            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
-            ctx.strokeRect(
-              Math.min(p1.x, p2.x),
-              Math.min(p1.y, p2.y),
-              Math.abs(p2.x - p1.x),
-              Math.abs(p2.y - p1.y)
-            );
-          } else if (e.type === "line") {
-            const p1 = worldToScreen(e.x1, e.y1);
-            const p2 = worldToScreen(e.x2, e.y2);
-            if (e.layer === "centerline") {
-              ctx.lineWidth = isHoverLay ? 2.6 : 1.2;
-              ctx.setLineDash([8, 4, 2, 4]);
+            const isHoverLay = isLayoff && hoveredLayerId === e.layer;
+            const col = isHoverLay ? "#f87171" : layer.color;
+            if (e.layer === "centerline" || isHoverLay) {
+              centerLines.push(sx1, sy1, sx2, sy2, col, e.layer === "centerline" ? 1 : 0, isHoverLay ? 1 : 0);
             } else {
-              ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
+              let arr = lineBatches.get(col);
+              if (!arr) { arr = []; lineBatches.set(col, arr); }
+              arr.push(sx1, sy1, sx2, sy2);
             }
+          } else {
+            otherEntities.push(e, layer);
+          }
+        }
+
+        ctx.lineCap = "butt";
+        ctx.lineWidth = lw;
+        ctx.setLineDash([]);
+        for (const [col, arr] of lineBatches.entries()) {
+          ctx.strokeStyle = col;
+          ctx.beginPath();
+          for (let j = 0; j < arr.length; j += 4) {
+            ctx.moveTo(arr[j], arr[j + 1]);
+            ctx.lineTo(arr[j + 2], arr[j + 3]);
+          }
+          ctx.stroke();
+        }
+
+        for (let j = 0; j < centerLines.length; j += 7) {
+          const isCl = centerLines[j + 5] === 1;
+          const isHv = centerLines[j + 6] === 1;
+          ctx.strokeStyle = centerLines[j + 4];
+          ctx.lineWidth = isHv ? hoverLw : 1.1;
+          if (isCl) ctx.setLineDash([8, 4, 2, 4]); else ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(centerLines[j], centerLines[j + 1]);
+          ctx.lineTo(centerLines[j + 2], centerLines[j + 3]);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        for (let i = 0; i < otherEntities.length; i += 2) {
+          const e = otherEntities[i];
+          const layer = otherEntities[i + 1];
+          const isHoverLay = isLayoff && hoveredLayerId === e.layer;
+          const col = isHoverLay ? "#f87171" : layer.color;
+
+          if (e.type === "circle") {
+            if (e.cx + e.r < minWx || e.cx - e.r > maxWx || e.cy + e.r < minWy || e.cy - e.r > maxWy) continue;
+            const rPx = Math.max(0.5, e.r * zoom);
+            if (minSegPx2 > 0 && rPx < 0.7) continue;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isHoverLay ? hoverLw : lw;
             ctx.beginPath();
-            ctx.moveTo(p1.x, p1.y);
-            ctx.lineTo(p2.x, p2.y);
-            ctx.stroke();
-          } else if (e.type === "circle") {
-            const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
-            ctx.beginPath();
-            ctx.arc(c.x, c.y, Math.max(0.5, e.r * zoom), 0, Math.PI * 2);
+            ctx.arc((e.cx - camX) * zoom + halfW, halfH - (e.cy - camY) * zoom, rPx, 0, Math.PI * 2);
             ctx.stroke();
           } else if (e.type === "arc") {
-            const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
-            // Canvas Y-down: negate CAD CCW angles
+            if (e.cx + e.r < minWx || e.cx - e.r > maxWx || e.cy + e.r < minWy || e.cy - e.r > maxWy) continue;
+            const rPx = Math.max(0.5, e.r * zoom);
+            if (minSegPx2 > 0 && rPx < 0.7) continue;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isHoverLay ? hoverLw : lw;
             const sRad = -(e.startDeg * Math.PI) / 180;
             const eRad = -(e.endDeg * Math.PI) / 180;
             ctx.beginPath();
-            ctx.arc(c.x, c.y, Math.max(0.5, e.r * zoom), sRad, eRad, true);
+            ctx.arc((e.cx - camX) * zoom + halfW, halfH - (e.cy - camY) * zoom, rPx, sRad, eRad, true);
             ctx.stroke();
+          } else if (e.type === "rect") {
+            if (e.x + e.w < minWx || e.x > maxWx || e.y + e.h < minWy || e.y > maxWy) continue;
+            const p1x = (e.x - camX) * zoom + halfW;
+            const p1y = halfH - (e.y - camY) * zoom;
+            const p2x = (e.x + e.w - camX) * zoom + halfW;
+            const p2y = halfH - (e.y + e.h - camY) * zoom;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isHoverLay ? hoverLw : lw;
+            ctx.strokeRect(Math.min(p1x, p2x), Math.min(p1y, p2y), Math.abs(p2x - p1x), Math.abs(p2y - p1y));
           } else if (e.type === "text") {
+            if (e.x < minWx - 5000 || e.x > maxWx + 5000 || e.y < minWy - 2000 || e.y > maxWy + 2000) continue;
             const px = Math.abs(e.height * zoom);
             if (px >= 3.5 && px <= 96) {
-              const p = worldToScreen(e.x, e.y);
+              const tx = (e.x - camX) * zoom + halfW;
+              const ty = halfH - (e.y - camY) * zoom;
               ctx.save();
-              ctx.translate(p.x, p.y);
+              ctx.translate(tx, ty);
               if (e.rotation) ctx.rotate(-e.rotation);
               ctx.font = `${Math.max(5, Math.round(px))}px sans-serif`;
-              ctx.fillStyle = isHoverLay ? "#f87171" : layer.color;
+              ctx.fillStyle = col;
               ctx.textBaseline = "bottom";
               ctx.fillText(e.text, 0, 0);
               ctx.restore();
@@ -2171,32 +2237,32 @@
             const dx = e.x2 - e.x1;
             const dy = e.y2 - e.y1;
             const len = Math.hypot(dx, dy) || 1;
-            // Perpendicular unit vector (CAD Y-up)
             const nx = -dy / len;
             const ny = dx / len;
             const sign = e.offset >= 0 ? 1 : -1;
             const o = Math.abs(e.offset);
-
             const a = worldToScreen(e.x1, e.y1);
             const b = worldToScreen(e.x2, e.y2);
             const a2 = worldToScreen(e.x1 + nx * o * sign, e.y1 + ny * o * sign);
             const b2 = worldToScreen(e.x2 + nx * o * sign, e.y2 + ny * o * sign);
-
-            ctx.lineWidth = 1.1;
-            ctx.globalAlpha = 0.85;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isHoverLay ? 2.2 : 1;
             ctx.beginPath();
-            // Extension lines
             ctx.moveTo(a.x, a.y); ctx.lineTo(a2.x, a2.y);
             ctx.moveTo(b.x, b.y); ctx.lineTo(b2.x, b2.y);
-            // Main dim line
             ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y);
             ctx.stroke();
-
-            ctx.globalAlpha = 1;
-            drawBadgeLabel(e.label, (a2.x + b2.x) / 2, (a2.y + b2.y) / 2, "rgba(74,222,128,0.6)", "#86efac");
+            const ang = Math.atan2(b2.y - a2.y, b2.x - a2.x);
+            drawArrow(a2.x, a2.y, ang, col);
+            drawArrow(b2.x, b2.y, ang + Math.PI, col);
+            const mx = (a2.x + b2.x) / 2;
+            const my = (a2.y + b2.y) / 2;
+            ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.fillStyle = col;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "bottom";
+            ctx.fillText(e.text || `${len.toFixed(0)}`, mx, my - 4);
           }
-
-          ctx.restore();
         }
       }
 
@@ -3788,7 +3854,7 @@
         const addBlock = (name, rec) => {
           if (!name || !rec) return;
           const key = String(name);
-          if (key === "*Model_Space" || key.startsWith("*Paper_Space") || rec.isLayout === true) return;
+          if (key === "*Model_Space" || key.startsWith("*Paper_Space") || rec.isLayout === true || rec.isXref === true) return;
           blockMap.set(key, rec);
           blockMap.set(key.toLowerCase(), rec);
         };
@@ -3953,9 +4019,14 @@
             } else {
               const ip = e.insertionPoint || e.position || { x: 0, y: 0 };
               const tx = Number(ip.x) || 0, ty = Number(ip.y) || 0;
-              const sx = Number(e.xScale ?? (e.scale && e.scale.x) ?? e.scaleX ?? 1) || 1;
-              const sy = Number(e.yScale ?? (e.scale && e.scale.y) ?? e.scaleY ?? 1) || 1;
+              const rawSx = Number(e.xScale ?? (e.scale && e.scale.x) ?? e.scaleX);
+              const rawSy = Number(e.yScale ?? (e.scale && e.scale.y) ?? e.scaleY);
+              const sx = (Number.isFinite(rawSx) && rawSx !== 0) ? rawSx : 1;
+              const sy = (Number.isFinite(rawSy) && rawSy !== 0) ? rawSy : 1;
               const rot = Number(e.rotation) || 0;
+              const ext = e.extrusionDirection || e.normal;
+              const flipX = (ext && Number(ext.z) < 0) ? -1 : 1;
+              const effSx = sx * flipX;
               const rows = Math.max(1, Math.min(12, Number(e.rowCount) || 1));
               const cols = Math.max(1, Math.min(12, Number(e.columnCount) || 1));
               const rSp = Number(e.rowSpacing) || 0;
@@ -3964,7 +4035,7 @@
                 for (let c = 0; c < cols; c++) {
                   const dx = c * cSp * Math.cos(rot) - r * rSp * Math.sin(rot);
                   const dy = c * cSp * Math.sin(rot) + r * rSp * Math.cos(rot);
-                  const childMat = matMul(m, matInsert(tx + dx, ty + dy, sx, sy, rot, bx, by));
+                  const childMat = matMul(m, matInsert(tx * flipX + dx, ty + dy, effSx, sy, rot * flipX, bx, by));
                   for (const child of blkEnts) {
                     emitEntity(child, childMat, lid, depth + 1);
                     if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
