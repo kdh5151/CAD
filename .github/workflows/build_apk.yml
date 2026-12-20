@@ -30,10 +30,12 @@ jobs:
 
       - name: Download LibreDWG WASM for offline DWG support
         run: |
-          mkdir -p assets/web/libredwg
-          curl -fsSL "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.4/dist/libredwg-web.js" -o assets/web/libredwg/libredwg-web.js
-          curl -fsSL "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.4/wasm/libredwg-web.wasm" -o assets/web/libredwg/libredwg-web.wasm
-          ls -lh assets/web/libredwg/
+          rm -rf assets/web/libredwg /tmp/libredwg_pkg
+          mkdir -p assets/web/libredwg /tmp/libredwg_pkg
+          curl -fsSL "https://registry.npmjs.org/@mlightcad/libredwg-web/-/libredwg-web-0.9.4.tgz" | tar -xz -C /tmp/libredwg_pkg
+          cp -r /tmp/libredwg_pkg/package/dist assets/web/libredwg/dist
+          cp -r /tmp/libredwg_pkg/package/wasm assets/web/libredwg/wasm
+          find assets/web/libredwg -maxdepth 3 -ls
 
       - name: Generate Android scaffold if missing
         run: |
@@ -58,13 +60,37 @@ jobs:
           python3 - << 'PY'
           import glob
 
-          # 1. Ensure assets/web/libredwg/ is listed in pubspec.yaml
+          # 1. Ensure every libredwg dist/ and wasm/ file is explicitly listed in pubspec.yaml
+          import os, re
+          extra_assets = []
+          for root, dirs, files in os.walk("assets/web/libredwg"):
+              rel_dir = root.replace("\\", "/") + "/"
+              extra_assets.append(rel_dir)
+              for f in sorted(files):
+                  extra_assets.append(os.path.join(root, f).replace("\\", "/"))
           pub_path = "pubspec.yaml"
-          pub = open(pub_path, "r", encoding="utf-8").read()
-          if "assets/web/libredwg/" not in pub and "- assets/web/" in pub:
-              pub = pub.replace("- assets/web/", "- assets/web/\n    - assets/web/libredwg/", 1)
-              open(pub_path, "w", encoding="utf-8").write(pub)
-              print("Added assets/web/libredwg/ to pubspec.yaml")
+          lines = open(pub_path, "r", encoding="utf-8").read().splitlines()
+          out_lines = []
+          added = False
+          full_text = "\n".join(lines)
+          for line in lines:
+              out_lines.append(line)
+              if not added:
+                  m = re.match(r"^(\s*)-\s*assets/web", line)
+                  if m:
+                      indent = m.group(1)
+                      for extra in extra_assets:
+                          if extra not in full_text:
+                              out_lines.append(f"{indent}- {extra}")
+                      added = True
+          if added:
+              open(pub_path, "w", encoding="utf-8").write("\n".join(out_lines) + "\n")
+              print("Updated pubspec.yaml assets:")
+              for l in out_lines:
+                  if "assets/" in l or l.strip() == "assets:":
+                      print(" ", l)
+          else:
+              print("WARNING: could not find assets/web entry in pubspec.yaml")
 
           # 2. Add intent filters for DWG/DXF (MIME + multi-dot patterns + octet-stream + ACTION_SEND)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
