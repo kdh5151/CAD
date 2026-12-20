@@ -1053,6 +1053,17 @@
     </div>
   </div>
 
+  <!-- Status / Error Dialog (never fail silently) -->
+  <div class="modal-backdrop" id="statusModal" aria-label="상태 알림">
+    <div class="home-modal" style="max-width:340px;">
+      <div class="home-head">
+        <h3 id="statusModalTitle">도면 열기</h3>
+        <button class="mini-link" id="btnStatusModalClose">✕</button>
+      </div>
+      <div id="statusModalBody" style="font-size:12px;color:#cbd5e1;line-height:1.55;word-break:break-word;user-select:text;"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -1928,11 +1939,11 @@
           }
         }
         if (best) return { x: best.x, y: best.y, kind: "end" };
-        // Finer 5mm grid snap when not near a vertex
+        // Smooth free tracking when not locked onto an endpoint/center
         return {
-          x: Math.round(wx / 5) * 5,
-          y: Math.round(wy / 5) * 5,
-          kind: "grid"
+          x: Math.round(wx * 10) / 10,
+          y: Math.round(wy * 10) / 10,
+          kind: "free"
         };
       }
 
@@ -2223,7 +2234,7 @@
         ctx.shadowBlur = 16;
         ctx.beginPath();
         ctx.arc(lx, ly, r, 0, Math.PI * 2);
-        ctx.fillStyle = "#0b1017";
+        ctx.fillStyle = "rgba(11, 16, 23, 0.68)";
         ctx.fill();
         ctx.shadowBlur = 0;
 
@@ -2294,29 +2305,31 @@
           ctx.restore();
         }
 
-        // Crosshair
-        ctx.strokeStyle = "#facc15";
-        ctx.lineWidth = 1.4;
+        // Crosshair (always visible & tracks smoothly even without endpoint snap)
+        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "rgba(250, 204, 21, 0.9)";
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(lx - 14, ly); ctx.lineTo(lx + 14, ly);
-        ctx.moveTo(lx, ly - 14); ctx.lineTo(lx, ly + 14);
+        ctx.moveTo(lx - r + 10, ly); ctx.lineTo(lx - 6, ly);
+        ctx.moveTo(lx + 6, ly); ctx.lineTo(lx + r - 10, ly);
+        ctx.moveTo(lx, ly - r + 10); ctx.lineTo(lx, ly - 6);
+        ctx.moveTo(lx, ly + 6); ctx.lineTo(lx, ly + r - 10);
         ctx.stroke();
 
         // Snap indicator at center of loupe
         if (activeSnap && activeSnap.kind === "end") {
           ctx.strokeStyle = "#22c55e";
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = 2.4;
           ctx.strokeRect(lx - 7, ly - 7, 14, 14);
-        } else if (activeSnap && activeSnap.kind === "grid") {
-          ctx.fillStyle = "#38bdf8";
-          ctx.beginPath(); ctx.arc(lx, ly, 3.5, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.fillStyle = "rgba(250, 204, 21, 0.95)";
+          ctx.beginPath(); ctx.arc(lx, ly, 2.8, 0, Math.PI * 2); ctx.fill();
         }
 
         // Coords & snap status pill inside bottom of loupe
         const tLoc = i18n[lang];
         const snapTxt = activeSnap && activeSnap.kind === "end"
           ? `${tLoc.snapEndLbl} · `
-          : (activeSnap && activeSnap.kind === "grid" ? `${tLoc.snapGridLbl} · ` : "");
+          : "";
         ctx.fillStyle = "rgba(15, 20, 28, 0.92)";
         ctx.fillRect(lx - 52, ly + r - 21, 104, 19);
         ctx.fillStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "#e8eef7";
@@ -2327,11 +2340,11 @@
 
         ctx.restore(); // end clip
 
-        // Loupe ring border
+        // Translucent loupe ring border
         ctx.beginPath();
         ctx.arc(lx, ly, r, 0, Math.PI * 2);
-        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "#22c55e" : "#facc15";
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "rgba(34, 197, 94, 0.9)" : "rgba(250, 204, 21, 0.85)";
+        ctx.lineWidth = 2.2;
         ctx.stroke();
 
         ctx.restore();
@@ -3698,23 +3711,78 @@
         return true;
       }
 
+      const statusModal = document.getElementById("statusModal");
+      const statusModalTitle = document.getElementById("statusModalTitle");
+      const statusModalBody = document.getElementById("statusModalBody");
+      const btnStatusModalClose = document.getElementById("btnStatusModalClose");
+      btnStatusModalClose.addEventListener("click", () => statusModal.classList.remove("open"));
+      statusModal.addEventListener("click", (ev) => {
+        if (ev.target === statusModal) statusModal.classList.remove("open");
+      });
+
+      function showStatusModal(title, body) {
+        statusModalTitle.textContent = title;
+        statusModalBody.textContent = body;
+        statusModal.classList.add("open");
+      }
+
       async function loadDwgBytes(name, uint8Array) {
         let dwgPtr = null;
         try {
-          showToast(i18n[lang].dwgLoading);
+          showStatusModal(name, `${i18n[lang].dwgLoading} (${Math.round(uint8Array.byteLength / 1024)} KB)`);
           const { libredwg, Dwg_File_Type } = await getLibreDwg();
-          dwgPtr = libredwg.dwg_read_data(uint8Array.buffer.slice(uint8Array.byteOffset, uint8Array.byteOffset + uint8Array.byteLength), Dwg_File_Type.DWG);
+          const buf = uint8Array.buffer.slice(uint8Array.byteOffset, uint8Array.byteOffset + uint8Array.byteLength);
+          dwgPtr = libredwg.dwg_read_data(buf, Dwg_File_Type.DWG);
+          if (!dwgPtr) {
+            throw new Error("dwg_read_data returned empty (unsupported DWG version or corrupt file)");
+          }
           const db = libredwg.convert(dwgPtr);
           const parsed = convertDwgDb(db);
+          if (!parsed.entities.length) {
+            showStatusModal(name, `${i18n[lang].toastDxfEmpty}
+(DWG parsed, entities=0)`);
+            return;
+          }
+          statusModal.classList.remove("open");
           applyLoadedDrawing(name, parsed);
         } catch (err) {
-          showToast(i18n[lang].toastDwgErr);
+          const msg = err && (err.message || String(err)) || "Unknown error";
+          showStatusModal("DWG 열기 오류", `${name}
+
+${msg}`);
         } finally {
           if (dwgPtr && libreDwgInstance && typeof libreDwgInstance.dwg_free === "function") {
             try { libreDwgInstance.dwg_free(dwgPtr); } catch (_) {}
           }
         }
       }
+
+      // Fast binary fetch hook called by Flutter (no base64 size limit!)
+      window.onNativeFileReady = async function(name, url) {
+        try {
+          showStatusModal(name, "파일 읽는 중...");
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          if (String(name).toLowerCase().endsWith(".dwg")) {
+            await loadDwgBytes(name, bytes);
+          } else {
+            statusModal.classList.remove("open");
+            const text = new TextDecoder("utf-8").decode(bytes);
+            loadDxfText(name, text, true);
+          }
+        } catch (err) {
+          const msg = err && (err.message || String(err)) || "Unknown error";
+          showStatusModal("파일 열기 오류", `${name}
+
+${msg}`);
+        }
+      };
+
+      window.onNativeError = function(msg) {
+        showStatusModal("파일 선택 오류", String(msg || "Unknown error"));
+      };
 
       // Hook called directly by Flutter Android app after native file picker
       window.onNativeDxfLoaded = function(name, base64Text) {

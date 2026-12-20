@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -42,12 +43,23 @@ class CadViewerScreen extends StatefulWidget {
 }
 
 class _CadViewerScreenState extends State<CadViewerScreen> {
+  static const _intentChannel = MethodChannel('com.pocketcad.viewer/intent');
+
   WebViewController? _controller;
   HttpServer? _localServer;
+  Uint8List? _pendingBytes;
+  String? _pendingName;
+  bool _pageLoaded = false;
 
   @override
   void initState() {
     super.initState();
+    _intentChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onFileOpened' && call.arguments is Map) {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        await _handleIncomingIntentFile(args);
+      }
+    });
     _initViewer();
   }
 
@@ -69,6 +81,17 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0F141C))
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) async {
+            _pageLoaded = true;
+            await _checkInitialIntent();
+            if (_pendingBytes != null && _pendingName != null) {
+              await _dispatchPendingFile();
+            }
+          },
+        ),
+      )
       ..addJavaScriptChannel(
         'CadFileBridge',
         onMessageReceived: (JavaScriptMessage msg) {
@@ -85,6 +108,17 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       server.listen((HttpRequest req) async {
         try {
           var reqPath = req.uri.path;
+          if (reqPath == '/__cad_file__') {
+            final bytes = _pendingBytes;
+            if (bytes == null) {
+              req.response.statusCode = HttpStatus.notFound;
+            } else {
+              req.response.headers.set('Content-Type', 'application/octet-stream');
+              req.response.headers.set('Cache-Control', 'no-store');
+              req.response.add(bytes);
+            }
+            return;
+          }
           if (reqPath == '/' || reqPath.isEmpty) reqPath = '/index.html';
           final data = await rootBundle.load('assets/web$reqPath');
           final bytes =
@@ -101,13 +135,67 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       await controller
           .loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
     } catch (_) {
-      // Fallback: never hang on spinner if local loopback server fails
       await controller.loadFlutterAsset('assets/web/index.html');
     }
 
     if (mounted) {
       setState(() => _controller = controller);
     }
+  }
+
+  Future<void> _checkInitialIntent() async {
+    try {
+      final res = await _intentChannel.invokeMethod('getInitialFile');
+      if (res is Map) {
+        final args = Map<String, dynamic>.from(res);
+        await _handleIncomingIntentFile(args);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleIncomingIntentFile(Map<String, dynamic> args) async {
+    try {
+      final path = args['path']?.toString();
+      final name = args['name']?.toString() ?? 'drawing.dwg';
+      if (path == null || path.isEmpty) return;
+      final bytes = await File(path).readAsBytes();
+      _pendingBytes = bytes;
+      _pendingName = name;
+      if (_pageLoaded && _controller != null) {
+        await _dispatchPendingFile();
+      }
+    } catch (e) {
+      _notifyJsError('외부 파일 읽기 실패: $e');
+    }
+  }
+
+  Future<void> _dispatchPendingFile() async {
+    final controller = _controller;
+    final name = _pendingName;
+    if (controller == null || name == null || _pendingBytes == null) return;
+
+    final safeName = jsonEncode(name);
+    if (_localServer != null) {
+      final url = jsonEncode('/__cad_file__?t=${DateTime.now().millisecondsSinceEpoch}');
+      await controller.runJavaScript(
+        'window.onNativeFileReady && window.onNativeFileReady($safeName, $url);',
+      );
+    } else {
+      final b64 = base64Encode(_pendingBytes!);
+      await controller.runJavaScript(
+        'window.onNativeDxfLoaded && window.onNativeDxfLoaded($safeName, ${jsonEncode(b64)});',
+      );
+    }
+  }
+
+  Future<void> _notifyJsError(String msg) async {
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.runJavaScript(
+        'window.onNativeError && window.onNativeError(${jsonEncode(msg)});',
+      );
+    } catch (_) {}
   }
 
   Future<void> _pickAndSendCadFile() async {
@@ -119,19 +207,20 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       if (result == null || result.files.isEmpty) return;
 
       final file = result.files.first;
-      final bytes = file.bytes ??
-          (file.path != null ? await File(file.path!).readAsBytes() : null);
-      if (bytes == null || _controller == null) return;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
+      }
+      if (bytes == null) {
+        await _notifyJsError('선택한 파일의 데이터를 읽을 수 없습니다.');
+        return;
+      }
 
-      final b64 = base64Encode(bytes);
-      final safeName = jsonEncode(file.name);
-      final safeB64 = jsonEncode(b64);
-
-      await _controller!.runJavaScript(
-        'window.onNativeDxfLoaded && window.onNativeDxfLoaded($safeName, $safeB64);',
-      );
-    } catch (_) {
-      // Keep viewer responsive if user cancels or read fails
+      _pendingBytes = bytes;
+      _pendingName = file.name;
+      await _dispatchPendingFile();
+    } catch (e) {
+      await _notifyJsError('파일 선택 오류: $e');
     }
   }
 
