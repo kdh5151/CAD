@@ -3744,7 +3744,9 @@
       function convertDwgDb(db) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 120000;
+        const MAX_ENTITIES = 180000;
+        const MAX_PER_INSERT = 2500;
+        let currentInsertLimit = Infinity;
 
         function ensureLayer(name, aci = 7) {
           const id = (name || "0").toString().trim() || "0";
@@ -3790,11 +3792,13 @@
         }
 
         function emitEntity(e, m, parentLayer, depth) {
-          if (!e || !e.type || parsedEntities.length >= MAX_ENTITIES) return;
+          if (!e || !e.type || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
           const type = String(e.type).toUpperCase();
           const rawLayer = (e.layer || "0").toString().trim() || "0";
           const effectiveLayer = (rawLayer === "0" && parentLayer) ? parentLayer : rawLayer;
-          const lid = ensureLayer(effectiveLayer, e.colorIndex ?? e.color ?? 7);
+          const rawAci = e.colorIndex ?? e.color;
+          const safeAci = (rawAci && rawAci >= 1 && rawAci <= 255) ? rawAci : 7;
+          const lid = ensureLayer(effectiveLayer, safeAci);
 
           const isIdentity = m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.e === 0 && m.f === 0;
           const scaleX = Math.hypot(m.a, m.b);
@@ -3930,8 +3934,8 @@
               const sx = Number(e.xScale ?? (e.scale && e.scale.x) ?? e.scaleX ?? 1) || 1;
               const sy = Number(e.yScale ?? (e.scale && e.scale.y) ?? e.scaleY ?? 1) || 1;
               const rot = Number(e.rotation) || 0;
-              const rows = Math.max(1, Math.min(30, Number(e.rowCount) || 1));
-              const cols = Math.max(1, Math.min(30, Number(e.columnCount) || 1));
+              const rows = Math.max(1, Math.min(12, Number(e.rowCount) || 1));
+              const cols = Math.max(1, Math.min(12, Number(e.columnCount) || 1));
               const rSp = Number(e.rowSpacing) || 0;
               const cSp = Number(e.columnSpacing) || 0;
               for (let r = 0; r < rows; r++) {
@@ -3941,7 +3945,7 @@
                   const childMat = matMul(m, matInsert(tx + dx, ty + dy, sx, sy, rot, bx, by));
                   for (const child of blkEnts) {
                     emitEntity(child, childMat, lid, depth + 1);
-                    if (parsedEntities.length >= MAX_ENTITIES) return;
+                    if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
                   }
                 }
               }
@@ -3951,10 +3955,26 @@
 
         const ents = (db && Array.isArray(db.entities)) ? db.entities : [];
         const idMat = matIdentity();
+        const deferredBlocks = [];
+        // Pass 1: emit all top-level geometry (walls, grids, lines, arcs, text) first
         for (const e of ents) {
+          if (!e || !e.type) continue;
+          const t = String(e.type).toUpperCase();
+          if (t === "INSERT" || t === "DIMENSION") {
+            deferredBlocks.push(e);
+            continue;
+          }
+          currentInsertLimit = MAX_ENTITIES;
           emitEntity(e, idMat, null, 0);
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
+        // Pass 2: expand INSERT / DIMENSION blocks with a fair per-block budget
+        for (const e of deferredBlocks) {
+          if (parsedEntities.length >= MAX_ENTITIES) break;
+          currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + MAX_PER_INSERT);
+          emitEntity(e, idMat, null, 0);
+        }
+        currentInsertLimit = MAX_ENTITIES;
         return {
           layers: Array.from(layerMap.values()),
           entities: parsedEntities
