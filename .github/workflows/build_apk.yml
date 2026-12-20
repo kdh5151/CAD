@@ -1,4 +1,4 @@
-name: DD
+name: Build Android APK
 
 on:
   push:
@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 env:
-  APP_NAME: "PocketCAD 2D"
+  # 원하시는 어플 이름을 큰따옴표 안에 적으세요.
+  APP_NAME: "DDCAD"
 
 jobs:
   build:
@@ -28,6 +29,13 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Download LibreDWG WASM for offline DWG support
+        run: |
+          mkdir -p assets/web/libredwg
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.4/dist/libredwg-web.js" -o assets/web/libredwg/libredwg-web.js
+          curl -fsSL "https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.4/wasm/libredwg-web.wasm" -o assets/web/libredwg/libredwg-web.wasm
+          ls -lh assets/web/libredwg/
+
       - name: Generate Android scaffold if missing
         run: |
           if [ ! -d "android" ]; then
@@ -39,9 +47,12 @@ jobs:
             cp /tmp/my_backup/main.dart lib/main.dart
           fi
 
-      - name: Set custom Android app name
+      - name: Set custom app name and allow local loopback server
         run: |
           sed -i "s/android:label=\"[^\"]*\"/android:label=\"${APP_NAME}\"/g" android/app/src/main/AndroidManifest.xml
+          if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
+          fi
 
       - name: Install dependencies
         run: flutter pub get
