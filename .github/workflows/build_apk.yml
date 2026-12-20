@@ -55,19 +55,21 @@ jobs:
           if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
             sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
           fi
-          python3 - << 'PUB'
-          p = "pubspec.yaml"
-          s = open(p, "r", encoding="utf-8").read()
-          if "assets/web/libredwg/" not in s and "assets/web/" in s:
-              s = s.replace("- assets/web/", "- assets/web/\n    - assets/web/libredwg/", 1)
-              open(p, "w", encoding="utf-8").write(s)
-              print("Added assets/web/libredwg/ to pubspec.yaml")
-          PUB
           python3 - << 'PY'
-          import os, glob
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p, "r", encoding="utf-8").read()
-          if "application/acad" not in s:
+          import glob
+
+          # 1. Ensure assets/web/libredwg/ is listed in pubspec.yaml
+          pub_path = "pubspec.yaml"
+          pub = open(pub_path, "r", encoding="utf-8").read()
+          if "assets/web/libredwg/" not in pub and "- assets/web/" in pub:
+              pub = pub.replace("- assets/web/", "- assets/web/\n    - assets/web/libredwg/", 1)
+              open(pub_path, "w", encoding="utf-8").write(pub)
+              print("Added assets/web/libredwg/ to pubspec.yaml")
+
+          # 2. Add intent filters for DWG/DXF (MIME + multi-dot patterns + octet-stream + ACTION_SEND)
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          manifest = open(manifest_path, "r", encoding="utf-8").read()
+          if "application/acad" not in manifest:
               intent = '''
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -129,33 +131,11 @@ jobs:
                 <data android:mimeType="image/vnd.dxf" />
             </intent-filter>
           '''
-              s = s.replace("</activity>", intent + "\n        </activity>", 1)
-              open(p, "w", encoding="utf-8").write(s)
-              print("Added assets/web/libredwg/ to pubspec.yaml")
-          PUB
-          python3 - << 'PY'
-          import os, glob
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p, "r", encoding="utf-8").read()
-          if "pathPattern=\".*\\.dwg\"" not in s:
-              intent = '''
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:mimeType="*/*" />
-                <data android:host="*" />
-                <data android:pathPattern=".*\\.dwg" />
-                <data android:pathPattern=".*\\.DWG" />
-                <data android:pathPattern=".*\\.dxf" />
-                <data android:pathPattern=".*\\.DXF" />
-            </intent-filter>
-          '''
-              s = s.replace("</activity>", intent + "\n        </activity>", 1)
-              open(p, "w", encoding="utf-8").write(s)
+              manifest = manifest.replace("</activity>", intent + "\n        </activity>", 1)
+              open(manifest_path, "w", encoding="utf-8").write(manifest)
+              print("Updated AndroidManifest.xml with DWG/DXF intent filters")
 
+          # 3. Write MainActivity.kt supporting ACTION_VIEW and ACTION_SEND
           kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
           if kt_files:
               kt_path = kt_files[0]
@@ -238,6 +218,7 @@ jobs:
           '''
               lines = [l[10:] if l.startswith("          ") else l for l in kt_code.splitlines()]
               open(kt_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+              print("Updated", kt_path)
           PY
 
       - name: Install dependencies
