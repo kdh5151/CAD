@@ -35,6 +35,7 @@ jobs:
           curl -fsSL "https://registry.npmjs.org/@mlightcad/libredwg-web/-/libredwg-web-0.9.4.tgz" | tar -xz -C /tmp/libredwg_pkg
           cp -r /tmp/libredwg_pkg/package/dist assets/web/libredwg/dist
           cp -r /tmp/libredwg_pkg/package/wasm assets/web/libredwg/wasm
+          cp -f assets/web/libredwg/wasm/*.wasm assets/web/libredwg/dist/ 2>/dev/null || true
           find assets/web/libredwg -maxdepth 3 -ls
 
       - name: Generate Android scaffold if missing
