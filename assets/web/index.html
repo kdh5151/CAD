@@ -1854,6 +1854,8 @@
             inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
           } else if (e.type === "arc") {
             inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
+          } else if (e.type === "text") {
+            inc(e.x, e.y);
           }
         }
         if (!Number.isFinite(minX)) {
@@ -2094,7 +2096,7 @@
           if (e.type === "rect") {
             const p1 = worldToScreen(e.x, e.y);
             const p2 = worldToScreen(e.x + e.w, e.y + e.h);
-            ctx.lineWidth = isHoverLay ? 3.2 : 2;
+            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
             ctx.strokeRect(
               Math.min(p1.x, p2.x),
               Math.min(p1.y, p2.y),
@@ -2108,7 +2110,7 @@
               ctx.lineWidth = isHoverLay ? 2.6 : 1.2;
               ctx.setLineDash([8, 4, 2, 4]);
             } else {
-              ctx.lineWidth = isHoverLay ? 3.2 : 2;
+              ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
             }
             ctx.beginPath();
             ctx.moveTo(p1.x, p1.y);
@@ -2116,19 +2118,28 @@
             ctx.stroke();
           } else if (e.type === "circle") {
             const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 3.2 : 2;
+            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
             ctx.beginPath();
             ctx.arc(c.x, c.y, Math.max(0.5, e.r * zoom), 0, Math.PI * 2);
             ctx.stroke();
           } else if (e.type === "arc") {
             const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 3.2 : 2;
+            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
             // Canvas Y-down: negate CAD CCW angles
             const sRad = -(e.startDeg * Math.PI) / 180;
             const eRad = -(e.endDeg * Math.PI) / 180;
             ctx.beginPath();
             ctx.arc(c.x, c.y, Math.max(0.5, e.r * zoom), sRad, eRad, true);
             ctx.stroke();
+          } else if (e.type === "text") {
+            const px = Math.abs(e.height * zoom);
+            if (px >= 5.5 && px <= 90) {
+              const p = worldToScreen(e.x, e.y);
+              ctx.font = `${Math.round(px)}px sans-serif`;
+              ctx.fillStyle = color;
+              ctx.textBaseline = "bottom";
+              ctx.fillText(e.text, p.x, p.y);
+            }
           } else if (e.type === "dim") {
             const dx = e.x2 - e.x1;
             const dy = e.y2 - e.y1;
@@ -3628,9 +3639,86 @@
         return { libredwg: libreDwgInstance, Dwg_File_Type };
       }
 
+      function cleanMtext(raw) {
+        if (!raw) return "";
+        return String(raw)
+          .replace(/\\P/gi, " ")
+          .replace(/\\~|\\S[^;]*;|\\[ACFHQTWfhqtw][^;]*;|\\[LlOoKk]/g, "")
+          .replace(/[{}]/g, "")
+          .replace(/%%c/gi, "Ø")
+          .replace(/%%d/gi, "°")
+          .replace(/%%p/gi, "±")
+          .trim();
+      }
+
+      function matIdentity() {
+        return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      }
+
+      function matMul(m1, m2) {
+        return {
+          a: m1.a * m2.a + m1.c * m2.b,
+          b: m1.b * m2.a + m1.d * m2.b,
+          c: m1.a * m2.c + m1.c * m2.d,
+          d: m1.b * m2.c + m1.d * m2.d,
+          e: m1.a * m2.e + m1.c * m2.f + m1.e,
+          f: m1.b * m2.e + m1.d * m2.f + m1.f
+        };
+      }
+
+      function matApply(m, x, y) {
+        return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+      }
+
+      function matInsert(tx, ty, sx, sy, rotRad, bx = 0, by = 0) {
+        const cos = Math.cos(rotRad || 0);
+        const sin = Math.sin(rotRad || 0);
+        const t1 = { a: 1, b: 0, c: 0, d: 1, e: tx, f: ty };
+        const r = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+        const s = { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 };
+        const b = { a: 1, b: 0, c: 0, d: 1, e: -bx, f: -by };
+        return matMul(matMul(matMul(t1, r), s), b);
+      }
+
+      function emitBulgeSeg(out, lid, m, p1, p2, bulge) {
+        const b = Number(bulge) || 0;
+        if (Math.abs(b) < 1e-4) {
+          const a = matApply(m, p1.x, p1.y);
+          const c = matApply(m, p2.x, p2.y);
+          out.push({ layer: lid, type: "line", x1: a.x, y1: a.y, x2: c.x, y2: c.y });
+          return;
+        }
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const chord = Math.hypot(dx, dy);
+        if (chord < 1e-6) return;
+        const theta = 4 * Math.atan(b);
+        const sinHalf = Math.sin(theta / 2);
+        if (Math.abs(sinHalf) < 1e-6) return;
+        const radius = Math.abs(chord / (2 * sinHalf));
+        const mx = (p1.x + p2.x) / 2;
+        const my = (p1.y + p2.y) / 2;
+        const h = radius * Math.cos(theta / 2);
+        const nx = -dy / chord;
+        const ny = dx / chord;
+        const side = b >= 0 ? 1 : -1;
+        const cx = mx + nx * h * side;
+        const cy = my + ny * h * side;
+        const startAng = Math.atan2(p1.y - cy, p1.x - cx);
+        const steps = Math.max(4, Math.min(20, Math.ceil(Math.abs(theta) / (Math.PI / 10))));
+        let prev = matApply(m, p1.x, p1.y);
+        for (let i = 1; i <= steps; i++) {
+          const ang = startAng + (theta * i) / steps;
+          const cur = matApply(m, cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+          out.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+          prev = cur;
+        }
+      }
+
       function convertDwgDb(db) {
         const layerMap = new Map();
         const parsedEntities = [];
+        const MAX_ENTITIES = 120000;
 
         function ensureLayer(name, aci = 7) {
           const id = (name || "0").toString().trim() || "0";
@@ -3640,60 +3728,206 @@
           return id;
         }
 
-        // Extract LAYER table if present
+        // 1. Extract LAYER table
         const layerRecords = db && db.tables && db.tables.LAYER && db.tables.LAYER.entries;
         if (Array.isArray(layerRecords)) {
           for (const rec of layerRecords) {
-            if (rec && rec.name) ensureLayer(rec.name, rec.colorIndex || rec.color || 7);
+            if (rec && rec.name) ensureLayer(rec.name, rec.colorIndex ?? rec.color ?? 7);
           }
         }
 
-        const ents = (db && Array.isArray(db.entities)) ? db.entities : [];
-        for (const e of ents) {
-          if (!e || !e.type) continue;
-          const type = String(e.type).toUpperCase();
-          const lid = ensureLayer(e.layer || "0", e.colorIndex || e.color || 7);
+        // 2. Build block lookup map (supports BLOCK_RECORD.entries and db.blocks)
+        const blockMap = new Map();
+        const addBlock = (name, rec) => {
+          if (!name || !rec) return;
+          const key = String(name);
+          if (key === "*Model_Space" || key === "*Paper_Space") return;
+          blockMap.set(key, rec);
+          blockMap.set(key.toLowerCase(), rec);
+        };
+        const blockRecords = db && db.tables && db.tables.BLOCK_RECORD && db.tables.BLOCK_RECORD.entries;
+        if (Array.isArray(blockRecords)) {
+          for (const rec of blockRecords) {
+            if (rec && rec.name) addBlock(rec.name, rec);
+          }
+        }
+        if (db && db.blocks && typeof db.blocks === "object") {
+          if (Array.isArray(db.blocks)) {
+            for (const rec of db.blocks) if (rec && rec.name) addBlock(rec.name, rec);
+          } else {
+            for (const [k, rec] of Object.entries(db.blocks)) addBlock(k, rec);
+          }
+        }
 
-          if (type === "LINE" && e.startPoint && e.endPoint) {
-            parsedEntities.push({
-              layer: lid, type: "line",
-              x1: Number(e.startPoint.x) || 0, y1: Number(e.startPoint.y) || 0,
-              x2: Number(e.endPoint.x) || 0, y2: Number(e.endPoint.y) || 0
-            });
-          } else if (type === "CIRCLE" && e.center && e.radius > 0) {
-            parsedEntities.push({
-              layer: lid, type: "circle",
-              cx: Number(e.center.x) || 0, cy: Number(e.center.y) || 0,
-              r: Number(e.radius) || 0
-            });
-          } else if (type === "ARC" && e.center && e.radius > 0) {
-            const sDeg = (Number(e.startAngle) || 0) * (180 / Math.PI);
-            const eDeg = (Number(e.endAngle) || Math.PI / 2) * (180 / Math.PI);
-            parsedEntities.push({
-              layer: lid, type: "arc",
-              cx: Number(e.center.x) || 0, cy: Number(e.center.y) || 0,
-              r: Number(e.radius) || 0,
-              startDeg: sDeg, endDeg: eDeg
-            });
-          } else if ((type === "LWPOLYLINE" || type === "POLYLINE") && Array.isArray(e.vertices)) {
-            const pts = e.vertices.filter(v => v && Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.y)));
-            for (let k = 0; k + 1 < pts.length; k++) {
+        function finitePt(p) {
+          return p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && Math.abs(Number(p.x)) < 1e9 && Math.abs(Number(p.y)) < 1e9;
+        }
+
+        function emitEntity(e, m, parentLayer, depth) {
+          if (!e || !e.type || parsedEntities.length >= MAX_ENTITIES) return;
+          const type = String(e.type).toUpperCase();
+          const rawLayer = (e.layer || "0").toString().trim() || "0";
+          const effectiveLayer = (rawLayer === "0" && parentLayer) ? parentLayer : rawLayer;
+          const lid = ensureLayer(effectiveLayer, e.colorIndex ?? e.color ?? 7);
+
+          const isIdentity = m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.e === 0 && m.f === 0;
+          const scaleX = Math.hypot(m.a, m.b);
+          const scaleY = Math.hypot(m.c, m.d);
+          const det = m.a * m.d - m.b * m.c;
+          const isUniform = Math.abs(scaleX - scaleY) < 1e-4 && det > 0;
+
+          if (type === "LINE" && finitePt(e.startPoint) && finitePt(e.endPoint)) {
+            const p1 = matApply(m, Number(e.startPoint.x), Number(e.startPoint.y));
+            const p2 = matApply(m, Number(e.endPoint.x), Number(e.endPoint.y));
+            parsedEntities.push({ layer: lid, type: "line", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
+          } else if (type === "CIRCLE" && finitePt(e.center) && Number(e.radius) > 0) {
+            const cx = Number(e.center.x), cy = Number(e.center.y), r = Number(e.radius);
+            if (isUniform) {
+              const c = matApply(m, cx, cy);
+              parsedEntities.push({ layer: lid, type: "circle", cx: c.x, cy: c.y, r: r * scaleX });
+            } else {
+              const segs = 24;
+              let prev = matApply(m, cx + r, cy);
+              for (let i = 1; i <= segs; i++) {
+                const ang = (Math.PI * 2 * i) / segs;
+                const cur = matApply(m, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                prev = cur;
+              }
+            }
+          } else if (type === "ARC" && finitePt(e.center) && Number(e.radius) > 0) {
+            const cx = Number(e.center.x), cy = Number(e.center.y), r = Number(e.radius);
+            const sAng = Number(e.startAngle) || 0;
+            let eAng = Number(e.endAngle);
+            if (!Number.isFinite(eAng)) eAng = sAng + Math.PI / 2;
+            if (isIdentity) {
               parsedEntities.push({
-                layer: lid, type: "line",
-                x1: Number(pts[k].x), y1: Number(pts[k].y),
-                x2: Number(pts[k + 1].x), y2: Number(pts[k + 1].y)
+                layer: lid, type: "arc",
+                cx, cy, r,
+                startDeg: sAng * (180 / Math.PI),
+                endDeg: eAng * (180 / Math.PI)
               });
+            } else {
+              let sweep = eAng - sAng;
+              while (sweep <= 0) sweep += Math.PI * 2;
+              const segs = Math.max(6, Math.min(24, Math.ceil(sweep / (Math.PI / 12))));
+              let prev = matApply(m, cx + Math.cos(sAng) * r, cy + Math.sin(sAng) * r);
+              for (let i = 1; i <= segs; i++) {
+                const ang = sAng + (sweep * i) / segs;
+                const cur = matApply(m, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                prev = cur;
+              }
+            }
+          } else if ((type === "LWPOLYLINE" || type === "POLYLINE") && Array.isArray(e.vertices)) {
+            const pts = e.vertices.filter(finitePt).map(v => ({ x: Number(v.x), y: Number(v.y), bulge: Number(v.bulge) || 0 }));
+            for (let k = 0; k + 1 < pts.length; k++) {
+              emitBulgeSeg(parsedEntities, lid, m, pts[k], pts[k + 1], pts[k].bulge);
             }
             const isClosed = !!(e.flag & 1) || !!e.closed;
             if (isClosed && pts.length > 2) {
               const last = pts[pts.length - 1];
-              parsedEntities.push({
-                layer: lid, type: "line",
-                x1: Number(last.x), y1: Number(last.y),
-                x2: Number(pts[0].x), y2: Number(pts[0].y)
-              });
+              emitBulgeSeg(parsedEntities, lid, m, last, pts[0], last.bulge);
+            }
+          } else if (type === "ELLIPSE" && finitePt(e.center) && finitePt(e.majorAxisEndPoint)) {
+            const cx = Number(e.center.x), cy = Number(e.center.y);
+            const mx = Number(e.majorAxisEndPoint.x), my = Number(e.majorAxisEndPoint.y);
+            const majorLen = Math.hypot(mx, my);
+            if (majorLen > 0) {
+              const ratio = Number(e.axisRatio) || 1;
+              const minorLen = majorLen * ratio;
+              const rot = Math.atan2(my, mx);
+              const cosR = Math.cos(rot), sinR = Math.sin(rot);
+              const sAng = Number(e.startAngle) || 0;
+              let eAng = Number(e.endAngle);
+              if (!Number.isFinite(eAng)) eAng = Math.PI * 2;
+              let sweep = eAng - sAng;
+              if (sweep <= 0) sweep += Math.PI * 2;
+              const segs = Math.max(12, Math.min(32, Math.ceil(sweep / (Math.PI / 14))));
+              const ptAt = (t) => {
+                const lx = Math.cos(t) * majorLen;
+                const ly = Math.sin(t) * minorLen;
+                return matApply(m, cx + lx * cosR - ly * sinR, cy + lx * sinR + ly * cosR);
+              };
+              let prev = ptAt(sAng);
+              for (let i = 1; i <= segs; i++) {
+                const cur = ptAt(sAng + (sweep * i) / segs);
+                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                prev = cur;
+              }
+            }
+          } else if (type === "SPLINE") {
+            const rawPts = (Array.isArray(e.fitPoints) && e.fitPoints.length > 1)
+              ? e.fitPoints
+              : (Array.isArray(e.controlPoints) ? e.controlPoints : []);
+            const pts = rawPts.filter(finitePt).map(p => matApply(m, Number(p.x), Number(p.y)));
+            for (let k = 0; k + 1 < pts.length; k++) {
+              parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
+            }
+          } else if ((type === "SOLID" || type === "3DFACE" || type === "TRACE")) {
+            const corners = [e.corner1, e.corner2, e.corner3, e.corner4].filter(finitePt);
+            if (corners.length >= 3) {
+              const pts = corners.map(p => matApply(m, Number(p.x), Number(p.y)));
+              for (let k = 0; k < pts.length; k++) {
+                const p2 = pts[(k + 1) % pts.length];
+                parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: p2.x, y2: p2.y });
+              }
+            }
+          } else if ((type === "LEADER" || type === "MLINE") && Array.isArray(e.vertices)) {
+            const pts = e.vertices.filter(finitePt).map(p => matApply(m, Number(p.x), Number(p.y)));
+            for (let k = 0; k + 1 < pts.length; k++) {
+              parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
+            }
+          } else if (type === "TEXT" || type === "MTEXT" || type === "ATTRIB") {
+            const anchor = e.startPoint || e.insertionPoint || e.position;
+            const rawText = e.text ?? e.string ?? e.contents ?? "";
+            const txt = cleanMtext(rawText);
+            if (txt && finitePt(anchor)) {
+              const p = matApply(m, Number(anchor.x), Number(anchor.y));
+              const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 100) * scaleY);
+              parsedEntities.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h });
+            }
+          } else if ((type === "INSERT" || type === "DIMENSION") && depth < 8) {
+            const blkName = e.name || e.blockName || e.block;
+            if (!blkName) return;
+            const rec = blockMap.get(String(blkName)) || blockMap.get(String(blkName).toLowerCase());
+            if (!rec) return;
+            const blkEnts = rec.entities || rec.entityList || rec.children;
+            if (!Array.isArray(blkEnts) || !blkEnts.length) return;
+            const bp = rec.basePoint || rec.origin || { x: 0, y: 0 };
+            const bx = Number(bp.x) || 0, by = Number(bp.y) || 0;
+            if (type === "DIMENSION") {
+              for (const child of blkEnts) emitEntity(child, m, lid, depth + 1);
+            } else {
+              const ip = e.insertionPoint || e.position || { x: 0, y: 0 };
+              const tx = Number(ip.x) || 0, ty = Number(ip.y) || 0;
+              const sx = Number(e.xScale ?? (e.scale && e.scale.x) ?? e.scaleX ?? 1) || 1;
+              const sy = Number(e.yScale ?? (e.scale && e.scale.y) ?? e.scaleY ?? 1) || 1;
+              const rot = Number(e.rotation) || 0;
+              const rows = Math.max(1, Math.min(30, Number(e.rowCount) || 1));
+              const cols = Math.max(1, Math.min(30, Number(e.columnCount) || 1));
+              const rSp = Number(e.rowSpacing) || 0;
+              const cSp = Number(e.columnSpacing) || 0;
+              for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                  const dx = c * cSp * Math.cos(rot) - r * rSp * Math.sin(rot);
+                  const dy = c * cSp * Math.sin(rot) + r * rSp * Math.cos(rot);
+                  const childMat = matMul(m, matInsert(tx + dx, ty + dy, sx, sy, rot, bx, by));
+                  for (const child of blkEnts) {
+                    emitEntity(child, childMat, lid, depth + 1);
+                    if (parsedEntities.length >= MAX_ENTITIES) return;
+                  }
+                }
+              }
             }
           }
+        }
+
+        const ents = (db && Array.isArray(db.entities)) ? db.entities : [];
+        const idMat = matIdentity();
+        for (const e of ents) {
+          emitEntity(e, idMat, null, 0);
+          if (parsedEntities.length >= MAX_ENTITIES) break;
         }
         return {
           layers: Array.from(layerMap.values()),
