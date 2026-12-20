@@ -3985,137 +3985,149 @@
         const trace = [];
         const safeHex = (v) => {
           if (v == null) return "";
-          if (typeof v === "string") return v.trim().toUpperCase();
-          if (typeof v === "number" && Number.isFinite(v)) return v.toString(16).toUpperCase();
+          if (typeof v === "string") return v.trim().replace(/^0x/i, "").toUpperCase();
+          if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.trunc(v).toString(16).toUpperCase();
           if (typeof v === "bigint") return v.toString(16).toUpperCase();
-          if (typeof v === "object" && v.value != null) return safeHex(v.value);
+          if (typeof v === "object") {
+            if (v.value != null) return safeHex(v.value);
+            if (v.absolute_ref != null) return safeHex(v.absolute_ref);
+          }
           return "";
         };
 
-        // Helper: extract raw Dwg_Object* list for SPATIAL_FILTER via libredwg WASM API
+        const getHandleHex = (ptr, isObjObj) => {
+          if (!ptr) return "";
+          try {
+            let hObj = null;
+            if (isObjObj && typeof libredwg.dwg_object_object_get_handle_object === "function") {
+              hObj = libredwg.dwg_object_object_get_handle_object(ptr);
+            } else if (typeof libredwg.dwg_object_get_handle_object === "function") {
+              hObj = libredwg.dwg_object_get_handle_object(ptr);
+            }
+            if (hObj != null && typeof libredwg.dwg_obj_get_handle_value === "function") {
+              return safeHex(libredwg.dwg_obj_get_handle_value(hObj));
+            }
+            if (hObj != null) return safeHex(hObj);
+          } catch (_) {}
+          return "";
+        };
+
+        const dynGet = (ptr, objName, field) => {
+          if (!ptr || typeof libredwg.dwg_dynapi_entity_value !== "function") return null;
+          try {
+            const r = libredwg.dwg_dynapi_entity_value(ptr, objName, field);
+            if (r && r.success) return r.data;
+            return null;
+          } catch (_) {
+            return null;
+          }
+        };
+
         try {
           const mod = window.__dwgMod || {};
           const enumObj = mod.Dwg_Object_Type || mod.DwgObjectType || {};
-          let sfTypeVal = enumObj.SPATIAL_FILTER ?? enumObj.DWG_TYPE_SPATIAL_FILTER ?? null;
-          if (sfTypeVal == null && enumObj && typeof enumObj === "object") {
-            for (const [k, v] of Object.entries(enumObj)) {
-              if (/SPATIAL_FILTER/i.test(k)) { sfTypeVal = v; break; }
-            }
-          }
-          trace.push(`enum SPATIAL_FILTER=${sfTypeVal} (keys sample: ${Object.keys(enumObj).filter(k => /SPATIAL|FILTER|DICT/i.test(k)).join(",") || "none"})`);
+          const sfTypeVal = enumObj.DWG_TYPE_SPATIAL_FILTER ?? enumObj.SPATIAL_FILTER ?? null;
+          trace.push(`enum SPATIAL_FILTER=${sfTypeVal}`);
 
-          if (libredwg && dwgPtr && typeof libredwg.dwg_getall_object_by_type === "function") {
-            const candidateTypes = sfTypeVal != null ? [sfTypeVal] : [];
-            if (!candidateTypes.length) {
-              // Common LibreDWG DWG_TYPE_SPATIAL_FILTER enum check won't run blind; log module keys
-              trace.push("mod keys: " + Object.keys(mod).filter(k => /type|obj|spatial|filter/i.test(k)).join(", "));
-            }
-            for (const tVal of candidateTypes) {
-              let arr = null;
+          if (sfTypeVal != null && libredwg && dwgPtr && typeof libredwg.dwg_getall_object_by_type === "function") {
+            const arr = libredwg.dwg_getall_object_by_type(dwgPtr, sfTypeVal);
+            const len = arr ? (arr.length ?? 0) : 0;
+            trace.push(`raw count=${len}`);
+
+            for (let i = 0; i < len; i++) {
+              const rawObj = arr[i];
+              if (!rawObj) continue;
+
+              // Proper LibreDWG unwrap: Dwg_Object* -> Dwg_Object_Object* -> tio*
+              let objObj = 0;
+              let sfPtr = 0;
               try {
-                arr = libredwg.dwg_getall_object_by_type(dwgPtr, tVal);
-              } catch (e) {
-                trace.push(`dwg_getall_object_by_type(${tVal}) err: ${e && e.message}`);
-              }
-              const len = arr ? (arr.length ?? arr.size ?? 0) : 0;
-              trace.push(`raw SPATIAL_FILTER count=${len}`);
-              if (!arr || !len) continue;
-              // Inspect libredwg methods for reading SPATIAL_FILTER fields from WASM
-              const proto = Object.getPrototypeOf(libredwg) || {};
-              const allMethods = Array.from(new Set([...Object.keys(libredwg), ...Object.getOwnPropertyNames(proto)]));
-              const sfMethods = allMethods.filter(k => /dynapi|spatial|clip|filter|point|get_value|object_get/i.test(k));
-              trace.push("sfMethods: " + (sfMethods.join(", ") || "none"));
-              trace.push("arr type=" + typeof arr + " isArr=" + Array.isArray(arr) + " ctor=" + (arr && arr.constructor ? arr.constructor.name : "?"));
-              trace.push("arr[0] type=" + typeof arr[0] + " val=" + String(arr[0]).slice(0, 80));
-              if (libredwg.wasm) {
-                const wKeys = Object.keys(libredwg.wasm).filter(k => /spatial|filter|dynapi|heapf64|heapu32|heapi32/i.test(k));
-                trace.push("wasm keys: " + wKeys.slice(0, 25).join(", "));
-              }
-              const sampleKeys = [];
-              for (let i = 0; i < len; i++) {
-                const rawObj = arr[i];
-                if (!rawObj) continue;
-                let obj = rawObj;
-                let tioPtr = null;
-                if (typeof libredwg.dwg_object_to_object_tio === "function") {
-                  try { tioPtr = libredwg.dwg_object_to_object_tio(rawObj); if (tioPtr) obj = tioPtr; } catch (_) {}
+                if (typeof libredwg.dwg_object_to_object === "function") {
+                  objObj = libredwg.dwg_object_to_object(rawObj);
                 }
-                if (i === 0) {
-                  trace.push("tio type=" + typeof tioPtr + " val=" + String(tioPtr).slice(0, 80));
+                if (objObj && typeof libredwg.dwg_object_to_object_tio === "function") {
+                  sfPtr = libredwg.dwg_object_to_object_tio(objObj);
+                }
+              } catch (e) {
+                if (i === 0) trace.push("unwrap err: " + (e && e.message));
+              }
+
+              const targetPtr = sfPtr || objObj || rawObj;
+              let numPts = dynGet(targetPtr, "SPATIAL_FILTER", "num_pts");
+              if (numPts == null) numPts = dynGet(targetPtr, "SPATIAL_FILTER", "num_points");
+              let ptsPtr = dynGet(targetPtr, "SPATIAL_FILTER", "points");
+              let displayBoundary = dynGet(targetPtr, "SPATIAL_FILTER", "display_boundary");
+              let isClipOn = dynGet(targetPtr, "SPATIAL_FILTER", "is_clip_on");
+              let isInverted = dynGet(targetPtr, "SPATIAL_FILTER", "is_inverted");
+
+              // Fallback: try direct on objObj or rawObj if sfPtr didn't match
+              if ((numPts == null || !ptsPtr) && objObj && targetPtr !== objObj) {
+                if (numPts == null) numPts = dynGet(objObj, "SPATIAL_FILTER", "num_pts") ?? dynGet(objObj, "SPATIAL_FILTER", "num_points");
+                if (!ptsPtr) ptsPtr = dynGet(objObj, "SPATIAL_FILTER", "points");
+              }
+              if ((numPts == null || !ptsPtr) && rawObj && targetPtr !== rawObj) {
+                if (numPts == null) numPts = dynGet(rawObj, "SPATIAL_FILTER", "num_pts") ?? dynGet(rawObj, "SPATIAL_FILTER", "num_points");
+                if (!ptsPtr) ptsPtr = dynGet(rawObj, "SPATIAL_FILTER", "points");
+              }
+
+              if (i === 0) {
+                trace.push(`SF[0] raw=${rawObj} objObj=${objObj} sfPtr=${sfPtr}`);
+                trace.push(`SF[0] numPts=${numPts} ptsPtr=${ptsPtr} clipOn=${isClipOn} disp=${displayBoundary} inv=${isInverted}`);
+                // Also inspect what dynapi reports on exact targetPtr
+                if (typeof libredwg.dwg_dynapi_entity_value === "function") {
                   try {
-                    if (obj && typeof obj === "object") sampleKeys.push(...Object.keys(obj).slice(0, 20));
-                  } catch (_) {}
-                  // Probe dwg_dynapi_entity_value if available
-                  if (typeof libredwg.dwg_dynapi_entity_value === "function") {
-                    for (const fn of ["num_pts", "points", "is_clip_on", "display_boundary", "is_inverted", "clip_bound_to_block"]) {
-                      try {
-                        const r = libredwg.dwg_dynapi_entity_value(obj, "SPATIAL_FILTER", fn);
-                        trace.push(`dynapi(${fn})=${JSON.stringify(r).slice(0, 80)}`);
-                      } catch (e) {
-                        trace.push(`dynapi(${fn}) err=${e && e.message}`);
-                      }
-                    }
+                    const test1 = libredwg.dwg_dynapi_entity_value(targetPtr, "SPATIAL_FILTER", "num_pts");
+                    const test2 = libredwg.dwg_dynapi_entity_value(targetPtr, "SPATIAL_FILTER", "num_points");
+                    trace.push(`dyn_t1=${JSON.stringify(test1).slice(0, 90)}`);
+                    trace.push(`dyn_t2=${JSON.stringify(test2).slice(0, 90)}`);
+                  } catch (e) {
+                    trace.push("dyn test err: " + (e && e.message));
                   }
                 }
-                // Try direct object fields first
-                const pts = (obj && typeof obj === "object" && (obj.points || obj.clip_points || obj.boundary_points)) ||
-                            (rawObj && typeof rawObj === "object" && (rawObj.points || rawObj.clip_points));
-                const enabled = (obj && typeof obj === "object") ? (obj.is_clip_on ?? obj.clipEnabled ?? obj.display_boundary ?? 1) : 1;
-                if (enabled === 0 || enabled === false) continue;
-                const poly = normalizeClipPoly(pts);
-                if (!poly) continue;
-
-                // Walk owner handle chain up to INSERT
-                const owners = [];
-                let cur = rawObj;
-                for (let hop = 0; hop < 4 && cur; hop++) {
-                  try {
-                    const hObj = (typeof libredwg.dwg_obj_get_handle_value === "function") ? libredwg.dwg_obj_get_handle_value(cur) : (cur && cur.handle);
-                    const h = safeHex(hObj);
-                    if (h) owners.push(h);
-                    if (typeof libredwg.dwg_object_object_get_ownerhandle_object === "function") {
-                      const nextRef = libredwg.dwg_object_object_get_ownerhandle_object(cur);
-                      if (!nextRef) break;
-                      cur = (typeof libredwg.dwg_ref_object === "function") ? (libredwg.dwg_ref_object(dwgPtr, nextRef) || nextRef) : nextRef;
-                    } else {
-                      break;
-                    }
-                  } catch (_) { break; }
-                }
-                for (const h of owners) {
-                  if (!filters.has(h)) filters.set(h, { poly, source: "raw" });
-                }
-                if (i < 3) trace.push(`SF[${i}] pts=${poly.length} owners=[${owners.join("->")}]`);
               }
-              if (sampleKeys.length) trace.push("SF[0] keys: " + sampleKeys.join(", "));
+
+              if (isClipOn === 0 || isClipOn === false) continue;
+              if (displayBoundary === 0) continue;
+              if (isInverted === 1 || isInverted === true) continue;
+
+              const n = Number(numPts) || 0;
+              let pts = null;
+              if (ptsPtr && n >= 2 && typeof libredwg.dwg_ptr_to_point2d_array === "function") {
+                try {
+                  pts = libredwg.dwg_ptr_to_point2d_array(ptsPtr, n);
+                } catch (e) {
+                  if (i === 0) trace.push("pt2d err: " + (e && e.message));
+                }
+              }
+              const poly = normalizeClipPoly(pts);
+              if (!poly) continue;
+
+              // Walk owner chain: SPATIAL_FILTER -> ACAD_FILTER -> ext dict -> INSERT
+              const owners = [];
+              let curObjObj = objObj;
+              for (let hop = 0; hop < 4 && curObjObj; hop++) {
+                try {
+                  const h = getHandleHex(curObjObj, true);
+                  if (h) owners.push(h);
+                  if (typeof libredwg.dwg_object_object_get_ownerhandle_object !== "function") break;
+                  const ownerRef = libredwg.dwg_object_object_get_ownerhandle_object(curObjObj);
+                  if (!ownerRef) break;
+                  const ownerRaw = (typeof libredwg.dwg_ref_object === "function") ? libredwg.dwg_ref_object(dwgPtr, ownerRef) : 0;
+                  if (!ownerRaw) break;
+                  const ownerEntH = getHandleHex(ownerRaw, false);
+                  if (ownerEntH && !owners.includes(ownerEntH)) owners.push(ownerEntH);
+                  curObjObj = (typeof libredwg.dwg_object_to_object === "function") ? libredwg.dwg_object_to_object(ownerRaw) : 0;
+                } catch (_) { break; }
+              }
+              for (const h of owners) {
+                if (!filters.has(h)) filters.set(h, { poly, source: "raw" });
+              }
+              if (i < 3) trace.push(`SF[${i}] pts=${poly.length} owners=[${owners.join("->")}]`);
             }
           }
         } catch (err) {
-          trace.push("raw probe err: " + (err && err.message));
+          trace.push("csf err: " + (err && err.message));
         }
-
-        // Fallback: also scan converted db.objects / db.dictionaries
-        try {
-          const objSources = [];
-          if (db && Array.isArray(db.objects)) objSources.push(db.objects);
-          if (db && db.objects && typeof db.objects === "object" && !Array.isArray(db.objects)) {
-            objSources.push(Object.values(db.objects));
-          }
-          if (db && Array.isArray(db.dictionaries)) objSources.push(db.dictionaries);
-          for (const arr of objSources) {
-            for (const o of arr) {
-              if (!o) continue;
-              const t = String(o.type || o.objectType || "").toUpperCase();
-              if (t.includes("SPATIAL_FILTER") || t === "XCLIP") {
-                if (o.clipEnabled === false || o.enabled === false || o.displayBoundary === 0) continue;
-                const poly = normalizeClipPoly(o.points || o.clipPoints || o.boundaryPoints);
-                if (!poly) continue;
-                const owner = safeHex(o.ownerHandle || o.owner || o.parentHandle || o.handle);
-                if (owner) filters.set(owner, { poly, source: "db" });
-              }
-            }
-          }
-        } catch (_) {}
 
         window.__xclipTrace = trace;
         return filters;
