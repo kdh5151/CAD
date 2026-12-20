@@ -908,6 +908,7 @@
         <div class="hud-pill">
           <span>X <strong id="hudX">0</strong></span>
           <span>Y <strong id="hudY">0</strong></span>
+          <span style="color:#60a5fa;font-weight:600;margin-left:4px;">진단</span>
           <span class="hide-xs">|</span>
           <span class="hide-xs" id="hudLayerInfo">레이어 4/4</span>
         </div>
@@ -4378,6 +4379,14 @@
       const statusModalBody = document.getElementById("statusModalBody");
       const btnStatusModalClose = document.getElementById("btnStatusModalClose");
       btnStatusModalClose.addEventListener("click", () => statusModal.classList.remove("open"));
+      const hudPillEl = document.getElementById("hudX") && document.getElementById("hudX").closest(".hud-pill");
+      if (hudPillEl) {
+        hudPillEl.style.cursor = "pointer";
+        hudPillEl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          showStatusModal("XCLIP / DWG 진단 정보", window.__lastDwgDiag || "아직 DWG 파일이 열리지 않았습니다.");
+        });
+      }
       statusModal.addEventListener("click", (ev) => {
         if (ev.target === statusModal) statusModal.classList.remove("open");
       });
