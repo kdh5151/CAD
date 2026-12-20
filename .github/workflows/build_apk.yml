@@ -46,13 +46,14 @@ jobs:
             cp /tmp/my_backup/main.dart lib/main.dart
           fi
 
-      - name: Set custom app name, local server, and DWG/DXF intent filters
+      - name: Configure Android manifest and MainActivity intent receiver
         run: |
           sed -i "s/android:label=\"[^\"]*\"/android:label=\"${APP_NAME}\"/g" android/app/src/main/AndroidManifest.xml
           if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
             sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
           fi
           python3 - << 'PY'
+          import os, glob
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p, "r", encoding="utf-8").read()
           if "pathPattern=\".*\\.dwg\"" not in s:
@@ -73,13 +74,95 @@ jobs:
           '''
               s = s.replace("</activity>", intent + "\n        </activity>", 1)
               open(p, "w", encoding="utf-8").write(s)
+
+          kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
+          if kt_files:
+              kt_path = kt_files[0]
+              orig = open(kt_path, "r", encoding="utf-8").read()
+              pkg = orig.splitlines()[0] if orig.startswith("package ") else "package com.pocketcad.viewer.pocketcad_2d_viewer"
+              kt_code = f'''{pkg}
+
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.OpenableColumns
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+
+          class MainActivity : FlutterActivity() {{
+              private val CHANNEL = "com.pocketcad.viewer/intent"
+              private var channel: MethodChannel? = null
+              private var pendingFile: Map<String, String>? = null
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+                  super.configureFlutterEngine(flutterEngine)
+                  channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+                  channel?.setMethodCallHandler {{ call, result ->
+                      if (call.method == "getInitialFile") {{
+                          result.success(pendingFile)
+                          pendingFile = null
+                      }} else {{
+                          result.notImplemented()
+                      }}
+                  }}
+              }}
+
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  handleIntent(intent, false)
+              }}
+
+              override fun onNewIntent(intent: Intent) {{
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleIntent(intent, true)
+              }}
+
+              private fun handleIntent(intent: Intent?, notifyFlutter: Boolean) {{
+                  if (intent?.action != Intent.ACTION_VIEW) return
+                  val uri: Uri = intent.data ?: return
+                  try {{
+                      var displayName = "drawing.dwg"
+                      contentResolver.query(uri, null, null, null, null)?.use {{ cursor ->
+                          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                          if (nameIdx >= 0 && cursor.moveToFirst()) {{
+                              displayName = cursor.getString(nameIdx) ?: displayName
+                          }}
+                      }}
+                      val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                      val outFile = File(cacheDir, "opened_$safeName")
+                      contentResolver.openInputStream(uri)?.use {{ input ->
+                          outFile.outputStream().use {{ output ->
+                              input.copyTo(output)
+                          }}
+                      }}
+                      val payload = mapOf("path" to outFile.absolutePath, "name" to displayName)
+                      if (notifyFlutter && channel != null) {{
+                          runOnUiThread {{ channel?.invokeMethod("onFileOpened", payload) }}
+                      }} else {{
+                          pendingFile = payload
+                      }}
+                  }} catch (_: Exception) {{
+                  }}
+              }}
+          }}
+          '''
+              lines = [l[10:] if l.startswith("          ") else l for l in kt_code.splitlines()]
+              open(kt_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
           PY
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Generate launcher icons
-        run: dart run flutter_launcher_icons
+        run: |
+          if [ -f "icon.png" ] || [ -f "assets/icon.png" ]; then
+            dart run flutter_launcher_icons
+          else
+            echo "No icon file found, skipping icon generation"
+          fi
 
       - name: Build release APK
         run: flutter build apk --release
