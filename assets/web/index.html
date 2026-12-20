@@ -3569,9 +3569,47 @@
           }
         }
 
+        const diagLines = [];
+        try {
+          diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
+          const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
+          const typeCounts = {};
+          for (const o of objArr) {
+            const t = String((o && (o.type || o.objectType)) || "?").toUpperCase();
+            if (t.includes("SPATIAL") || t.includes("CLIP") || t.includes("FILTER") || t.includes("DICT") || t.includes("XREC")) {
+              typeCounts[t] = (typeCounts[t] || 0) + 1;
+            }
+          }
+          diagLines.push("db.objects total=" + objArr.length + " matches=" + JSON.stringify(typeCounts));
+          const insSample = ents.find(x => x && String(x.type || "").toUpperCase() === "INSERT");
+          diagLines.push("sample INSERT keys: " + (insSample ? Object.keys(insSample).join(", ") : "none"));
+          if (insSample) {
+            const interesting = {};
+            for (const k of Object.keys(insSample)) {
+              const lk = k.toLowerCase();
+              if (lk.includes("clip") || lk.includes("dict") || lk.includes("filter") || lk.includes("spatial") || lk.includes("handle") || lk.includes("ext")) {
+                interesting[k] = insSample[k];
+              }
+            }
+            diagLines.push("INSERT xclip/dict fields: " + JSON.stringify(interesting).slice(0, 300));
+          }
+          if (libredwg) {
+            const proto = Object.getPrototypeOf(libredwg) || {};
+            const methods = Array.from(new Set([...Object.keys(libredwg), ...Object.getOwnPropertyNames(proto)]))
+              .filter(k => /obj|dict|clip|spatial|filter|svg|conv/i.test(k));
+            diagLines.push("libredwg methods: " + methods.join(", "));
+          }
+          diagLines.push(`XCLIP applied=${xclipAppliedCount}, filters=${spatialFilters.size}, clipped=${xclipClippedEntities}`);
+        } catch (err) {
+          diagLines.push("diag err: " + (err && err.message));
+        }
+        window.__lastDwgDiag = diagLines.join("\n");
         return {
           layers: Array.from(layerMap.values()),
-          entities: parsedEntities
+          entities: parsedEntities,
+          xclipCount: xclipAppliedCount,
+          xclipFiltersFound: spatialFilters.size,
+          xclipClipped: xclipClippedEntities
         };
       }
 
@@ -3696,7 +3734,8 @@
           fitView();
           if (saveToRecent) addRecentFile(name, text, entities.length, layers.length);
           renderRecentList();
-          showToast(`${i18n[lang].toastDxfOk}: ${name} (${entities.length.toLocaleString()})`);
+          const xcInfo = (typeof parsed.xclipCount === "number") ? ` · XCLIP ${parsed.xclipCount}` : "";
+        showToast(`${i18n[lang].toastDxfOk}: ${name} (${entities.length.toLocaleString()}${xcInfo})`);
         } catch (err) {
           showToast(i18n[lang].toastDxfErr);
         }
@@ -3815,12 +3854,223 @@
         }
       }
 
-      function convertDwgDb(db) {
+      function pointInPolygon(x, y, poly) {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i].x, yi = poly[i].y;
+          const xj = poly[j].x, yj = poly[j].y;
+          const intersect = ((yi > y) !== (yj > y)) &&
+            (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi);
+          if (intersect) inside = !inside;
+        }
+        return inside;
+      }
+
+      function normalizeClipPoly(pts) {
+        if (!Array.isArray(pts)) return null;
+        const clean = pts
+          .map(p => ({ x: Number(p && p.x), y: Number(p && p.y) }))
+          .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+        if (clean.length === 2) {
+          const minX = Math.min(clean[0].x, clean[1].x);
+          const maxX = Math.max(clean[0].x, clean[1].x);
+          const minY = Math.min(clean[0].y, clean[1].y);
+          const maxY = Math.max(clean[0].y, clean[1].y);
+          if (maxX - minX < 1e-3 || maxY - minY < 1e-3) return null;
+          return [
+            { x: minX, y: minY },
+            { x: maxX, y: minY },
+            { x: maxX, y: maxY },
+            { x: minX, y: maxY }
+          ];
+        }
+        return clean.length >= 3 ? clean : null;
+      }
+
+      function polyToRectIfAxisAligned(poly) {
+        if (!poly || poly.length !== 4) return null;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const p of poly) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const tol = Math.max(1e-2, Math.max(maxX - minX, maxY - minY) * 1e-4);
+        for (const p of poly) {
+          const onX = Math.abs(p.x - minX) <= tol || Math.abs(p.x - maxX) <= tol;
+          const onY = Math.abs(p.y - minY) <= tol || Math.abs(p.y - maxY) <= tol;
+          if (!onX || !onY) return null;
+        }
+        return { minX, maxX, minY, maxY };
+      }
+
+      // Liang-Barsky line clipping against axis-aligned rectangle
+      function clipLineToRect(x1, y1, x2, y2, r) {
+        let t0 = 0, t1 = 1;
+        const dx = x2 - x1, dy = y2 - y1;
+        const checks = [
+          [-dx, x1 - r.minX],
+          [dx, r.maxX - x1],
+          [-dy, y1 - r.minY],
+          [dy, r.maxY - y1]
+        ];
+        for (const [p, q] of checks) {
+          if (Math.abs(p) < 1e-12) {
+            if (q < 0) return null;
+          } else {
+            const t = q / p;
+            if (p < 0) {
+              if (t > t1) return null;
+              if (t > t0) t0 = t;
+            } else {
+              if (t < t0) return null;
+              if (t < t1) t1 = t;
+            }
+          }
+        }
+        if (t0 > t1) return null;
+        return {
+          x1: x1 + t0 * dx,
+          y1: y1 + t0 * dy,
+          x2: x1 + t1 * dx,
+          y2: y1 + t1 * dy
+        };
+      }
+
+      function clipEntityByStack(ent, clipStack) {
+        if (!clipStack || !clipStack.length) return [ent];
+        let cur = [ent];
+        for (const clip of clipStack) {
+          const next = [];
+          for (const item of cur) {
+            if (item.type === "line") {
+              if (clip.rect) {
+                const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, clip.rect);
+                if (seg) next.push({ ...item, ...seg });
+              } else {
+                const i1 = pointInPolygon(item.x1, item.y1, clip.poly);
+                const i2 = pointInPolygon(item.x2, item.y2, clip.poly);
+                if (i1 && i2) {
+                  next.push(item);
+                } else {
+                  const mx = (item.x1 + item.x2) / 2;
+                  const my = (item.y1 + item.y2) / 2;
+                  if (i1 || i2 || pointInPolygon(mx, my, clip.poly)) {
+                    next.push(item);
+                  }
+                }
+              }
+            } else if (item.type === "circle" || item.type === "arc") {
+              const ok = clip.rect
+                ? (item.cx >= clip.rect.minX - item.r && item.cx <= clip.rect.maxX + item.r &&
+                   item.cy >= clip.rect.minY - item.r && item.cy <= clip.rect.maxY + item.r)
+                : pointInPolygon(item.cx, item.cy, clip.poly);
+              if (ok) next.push(item);
+            } else if (item.type === "text") {
+              const ok = clip.rect
+                ? (item.x >= clip.rect.minX && item.x <= clip.rect.maxX &&
+                   item.y >= clip.rect.minY && item.y <= clip.rect.maxY)
+                : pointInPolygon(item.x, item.y, clip.poly);
+              if (ok) next.push(item);
+            } else {
+              next.push(item);
+            }
+          }
+          cur = next;
+          if (!cur.length) break;
+        }
+        return cur;
+      }
+
+      function extractInsertClip(e, db, rawFilters, insertMat) {
+        if (!e) return null;
+        // 1. Direct boundary attached on INSERT object (if exposed)
+        const directPts = e.clipBoundary || e.boundaryPoints || (e.xclip && (e.xclip.points || e.xclip.boundary)) || (e.spatialFilter && e.spatialFilter.points);
+        if (directPts) {
+          const poly = normalizeClipPoly(directPts);
+          if (poly) {
+            const worldPoly = poly.map(p => matApply(insertMat, p.x, p.y));
+            return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
+          }
+        }
+        // 2. Match extensionDictionary / xdictionary handle -> SPATIAL_FILTER
+        const xdictHandle = e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
+        if (xdictHandle && rawFilters.size) {
+          const key = String(xdictHandle).toUpperCase();
+          const sf = rawFilters.get(key);
+          if (sf && sf.poly) {
+            const worldPoly = sf.poly.map(p => matApply(insertMat, p.x, p.y));
+            return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
+          }
+        }
+        // 3. Fallback match by entity handle
+        const h = e.handle != null ? String(e.handle).toUpperCase() : "";
+        if (h && rawFilters.has(h)) {
+          const sf = rawFilters.get(h);
+          if (sf && sf.poly) {
+            const worldPoly = sf.poly.map(p => matApply(insertMat, p.x, p.y));
+            return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
+          }
+        }
+        return null;
+      }
+
+      function collectSpatialFilters(db, libredwg, dwgPtr) {
+        const filters = new Map();
+        // Scan db.objects / db.dictionaries for SPATIAL_FILTER records
+        try {
+          const objSources = [];
+          if (db && Array.isArray(db.objects)) objSources.push(db.objects);
+          if (db && db.objects && typeof db.objects === "object" && !Array.isArray(db.objects)) {
+            objSources.push(Object.values(db.objects));
+          }
+          if (db && Array.isArray(db.dictionaries)) objSources.push(db.dictionaries);
+          for (const arr of objSources) {
+            for (const o of arr) {
+              if (!o) continue;
+              const t = String(o.type || o.objectType || "").toUpperCase();
+              if (t.includes("SPATIAL_FILTER") || t === "XCLIP") {
+                if (o.clipEnabled === false || o.enabled === false || o.displayBoundary === 0) continue;
+                const poly = normalizeClipPoly(o.points || o.clipPoints || o.boundaryPoints);
+                if (!poly) continue;
+                const owner = o.ownerHandle || o.owner || o.parentHandle || o.handle;
+                if (owner != null) filters.set(String(owner).toUpperCase(), { poly });
+              }
+            }
+          }
+        } catch (_) {}
+
+        // Optional probe of raw libredwg WASM API if available
+        try {
+          if (libredwg && dwgPtr && typeof libredwg.dwg_get_objects === "function") {
+            const rawObjs = libredwg.dwg_get_objects(dwgPtr);
+            if (Array.isArray(rawObjs)) {
+              for (const o of rawObjs) {
+                if (!o) continue;
+                const t = String(o.name || o.type || "").toUpperCase();
+                if (!t.includes("SPATIAL_FILTER")) continue;
+                const poly = normalizeClipPoly(o.points || (o.tio && o.tio.object && o.tio.object.points));
+                if (!poly) continue;
+                const owner = o.ownerhandle || o.ownerHandle || o.handle;
+                if (owner != null) filters.set(String(owner).toUpperCase(), { poly });
+              }
+            }
+          }
+        } catch (_) {}
+
+        return filters;
+      }
+
+      function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
         const MAX_ENTITIES = 180000;
         const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
+        const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
+        let xclipAppliedCount = 0;
+        let xclipClippedEntities = 0;
 
         function ensureLayer(name, aci = 7, isVisible = true) {
           const id = (name || "0").toString().trim() || "0";
@@ -3876,7 +4126,7 @@
           return p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && Math.abs(Number(p.x)) < 1e9 && Math.abs(Number(p.y)) < 1e9;
         }
 
-        function emitEntity(e, m, parentLayer, depth) {
+        function emitEntity(e, m, parentLayer, depth, clipStack = null) {
           if (!e || !e.type || e.isVisible === false || e.isVisible === 0 || e.invisible === true || Number(e.invisible) === 1 || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
           const type = String(e.type).toUpperCase();
           const rawLayer = (e.layer || "0").toString().trim() || "0";
@@ -3886,6 +4136,7 @@
           const lid = ensureLayer(effectiveLayer, safeAci);
 
           const isIdentity = m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1 && m.e === 0 && m.f === 0;
+          const localOut = [];
           const scaleX = Math.hypot(m.a, m.b);
           const scaleY = Math.hypot(m.c, m.d);
           const det = m.a * m.d - m.b * m.c;
@@ -3894,19 +4145,19 @@
           if (type === "LINE" && finitePt(e.startPoint) && finitePt(e.endPoint)) {
             const p1 = matApply(m, Number(e.startPoint.x), Number(e.startPoint.y));
             const p2 = matApply(m, Number(e.endPoint.x), Number(e.endPoint.y));
-            parsedEntities.push({ layer: lid, type: "line", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
+            localOut.push({ layer: lid, type: "line", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
           } else if (type === "CIRCLE" && finitePt(e.center) && Number(e.radius) > 0) {
             const cx = Number(e.center.x), cy = Number(e.center.y), r = Number(e.radius);
             if (isUniform) {
               const c = matApply(m, cx, cy);
-              parsedEntities.push({ layer: lid, type: "circle", cx: c.x, cy: c.y, r: r * scaleX });
+              localOut.push({ layer: lid, type: "circle", cx: c.x, cy: c.y, r: r * scaleX });
             } else {
               const segs = 24;
               let prev = matApply(m, cx + r, cy);
               for (let i = 1; i <= segs; i++) {
                 const ang = (Math.PI * 2 * i) / segs;
                 const cur = matApply(m, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
-                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                localOut.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
                 prev = cur;
               }
             }
@@ -3916,7 +4167,7 @@
             let eAng = Number(e.endAngle);
             if (!Number.isFinite(eAng)) eAng = sAng + Math.PI / 2;
             if (isIdentity) {
-              parsedEntities.push({
+              localOut.push({
                 layer: lid, type: "arc",
                 cx, cy, r,
                 startDeg: sAng * (180 / Math.PI),
@@ -3930,19 +4181,19 @@
               for (let i = 1; i <= segs; i++) {
                 const ang = sAng + (sweep * i) / segs;
                 const cur = matApply(m, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
-                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                localOut.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
                 prev = cur;
               }
             }
           } else if ((type === "LWPOLYLINE" || type === "POLYLINE") && Array.isArray(e.vertices)) {
             const pts = e.vertices.filter(finitePt).map(v => ({ x: Number(v.x), y: Number(v.y), bulge: Number(v.bulge) || 0 }));
             for (let k = 0; k + 1 < pts.length; k++) {
-              emitBulgeSeg(parsedEntities, lid, m, pts[k], pts[k + 1], pts[k].bulge);
+              emitBulgeSeg(localOut, lid, m, pts[k], pts[k + 1], pts[k].bulge);
             }
             const isClosed = !!(e.flag & 1) || !!e.closed;
             if (isClosed && pts.length > 2) {
               const last = pts[pts.length - 1];
-              emitBulgeSeg(parsedEntities, lid, m, last, pts[0], last.bulge);
+              emitBulgeSeg(localOut, lid, m, last, pts[0], last.bulge);
             }
           } else if (type === "ELLIPSE" && finitePt(e.center) && finitePt(e.majorAxisEndPoint)) {
             const cx = Number(e.center.x), cy = Number(e.center.y);
@@ -3967,7 +4218,7 @@
               let prev = ptAt(sAng);
               for (let i = 1; i <= segs; i++) {
                 const cur = ptAt(sAng + (sweep * i) / segs);
-                parsedEntities.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
+                localOut.push({ layer: lid, type: "line", x1: prev.x, y1: prev.y, x2: cur.x, y2: cur.y });
                 prev = cur;
               }
             }
@@ -3977,7 +4228,7 @@
               : (Array.isArray(e.controlPoints) ? e.controlPoints : []);
             const pts = rawPts.filter(finitePt).map(p => matApply(m, Number(p.x), Number(p.y)));
             for (let k = 0; k + 1 < pts.length; k++) {
-              parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
+              localOut.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
             }
           } else if ((type === "SOLID" || type === "3DFACE" || type === "TRACE")) {
             const corners = [e.corner1, e.corner2, e.corner3, e.corner4].filter(finitePt);
@@ -3985,13 +4236,13 @@
               const pts = corners.map(p => matApply(m, Number(p.x), Number(p.y)));
               for (let k = 0; k < pts.length; k++) {
                 const p2 = pts[(k + 1) % pts.length];
-                parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: p2.x, y2: p2.y });
+                localOut.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: p2.x, y2: p2.y });
               }
             }
           } else if ((type === "LEADER" || type === "MLINE") && Array.isArray(e.vertices)) {
             const pts = e.vertices.filter(finitePt).map(p => matApply(m, Number(p.x), Number(p.y)));
             for (let k = 0; k + 1 < pts.length; k++) {
-              parsedEntities.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
+              localOut.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
             }
           } else if (type === "TEXT" || type === "MTEXT" || type === "ATTRIB") {
             const anchor = e.startPoint || e.insertionPoint || e.position;
@@ -4001,7 +4252,7 @@
               const p = matApply(m, Number(anchor.x), Number(anchor.y));
               const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 180) * scaleY);
               const rot = (Number(e.rotation) || 0) + Math.atan2(m.b, m.a);
-              parsedEntities.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot });
+              localOut.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot });
             }
           } else if ((type === "INSERT" || type === "DIMENSION") && depth < 8) {
             const insLayer = layerMap.get(lid);
@@ -4015,7 +4266,7 @@
             const bp = rec.basePoint || rec.origin || { x: 0, y: 0 };
             const bx = Number(bp.x) || 0, by = Number(bp.y) || 0;
             if (type === "DIMENSION") {
-              for (const child of blkEnts) emitEntity(child, m, lid, depth + 1);
+              for (const child of blkEnts) emitEntity(child, m, lid, depth + 1, clipStack);
             } else {
               const ip = e.insertionPoint || e.position || { x: 0, y: 0 };
               const tx = Number(ip.x) || 0, ty = Number(ip.y) || 0;
@@ -4036,14 +4287,36 @@
                   const dx = c * cSp * Math.cos(rot) - r * rSp * Math.sin(rot);
                   const dy = c * cSp * Math.sin(rot) + r * rSp * Math.cos(rot);
                   const childMat = matMul(m, matInsert(tx * flipX + dx, ty + dy, effSx, sy, rot * flipX, bx, by));
+                  const insClip = extractInsertClip(e, db, spatialFilters, childMat);
+                  const nextClipStack = insClip ? (clipStack ? [...clipStack, insClip] : [insClip]) : clipStack;
+                  if (insClip) xclipAppliedCount++;
                   for (const child of blkEnts) {
-                    emitEntity(child, childMat, lid, depth + 1);
+                    emitEntity(child, childMat, lid, depth + 1, nextClipStack);
                     if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
                   }
                 }
               }
             }
           }
+          if (localOut.length) {
+            if (clipStack && clipStack.length) {
+              for (const rawItem of localOut) {
+                const clipped = clipEntityByStack(rawItem, clipStack);
+                if (clipped.length === 0) xclipClippedEntities++;
+                for (const ci of clipped) {
+                  parsedEntities.push(ci);
+                  if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) break;
+                }
+                if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) break;
+              }
+            } else {
+              for (const rawItem of localOut) {
+                parsedEntities.push(rawItem);
+                if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) break;
+              }
+            }
+          }
+        
         }
 
         const ents = (db && Array.isArray(db.entities)) ? db.entities : [];
@@ -4126,7 +4399,7 @@
             throw new Error("dwg_read_data returned empty (unsupported DWG version or corrupt file)");
           }
           const db = libredwg.convert(dwgPtr);
-          const parsed = convertDwgDb(db);
+          const parsed = convertDwgDb(db, libredwg, dwgPtr);
           if (!parsed.entities.length) {
             showStatusModal(name, `${i18n[lang].toastDxfEmpty}
 (DWG parsed, entities=0)`);
