@@ -33,7 +33,7 @@ jobs:
             cp lib/main.dart /tmp/my_backup/
             flutter create --platforms=android --org com.pocketcad.viewer --project-name pocketcad_2d_viewer .
             cp /tmp/my_backup/pubspec.yaml .
-            cp /tmp/my_backup/lib/main.dart lib/main.dart
+            cp /tmp/my_backup/main.dart lib/main.dart
           fi
 
       - name: Install dependencies
