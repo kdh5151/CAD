@@ -3569,6 +3569,41 @@
           }
         }
 
+        const diagLines = [];
+        try {
+          diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
+          const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
+          const typeCounts = {};
+          for (const o of objArr) {
+            const t = String((o && (o.type || o.objectType)) || "?").toUpperCase();
+            if (t.includes("SPATIAL") || t.includes("CLIP") || t.includes("FILTER") || t.includes("DICT") || t.includes("XREC")) {
+              typeCounts[t] = (typeCounts[t] || 0) + 1;
+            }
+          }
+          diagLines.push("db.objects total=" + objArr.length + " matches=" + JSON.stringify(typeCounts));
+          const insSample = ents.find(x => x && String(x.type || "").toUpperCase() === "INSERT");
+          diagLines.push("sample INSERT keys: " + (insSample ? Object.keys(insSample).join(", ") : "none"));
+          if (insSample) {
+            const interesting = {};
+            for (const k of Object.keys(insSample)) {
+              const lk = k.toLowerCase();
+              if (lk.includes("clip") || lk.includes("dict") || lk.includes("filter") || lk.includes("spatial") || lk.includes("handle") || lk.includes("ext")) {
+                interesting[k] = insSample[k];
+              }
+            }
+            diagLines.push("INSERT xclip/dict fields: " + JSON.stringify(interesting).slice(0, 300));
+          }
+          if (libredwg) {
+            const proto = Object.getPrototypeOf(libredwg) || {};
+            const methods = Array.from(new Set([...Object.keys(libredwg), ...Object.getOwnPropertyNames(proto)]))
+              .filter(k => /obj|dict|clip|spatial|filter|svg|conv/i.test(k));
+            diagLines.push("libredwg methods: " + methods.join(", "));
+          }
+          diagLines.push(`XCLIP applied=${xclipAppliedCount}, filters=${spatialFilters.size}, clipped=${xclipClippedEntities}`);
+        } catch (err) {
+          diagLines.push("diag err: " + (err && err.message));
+        }
+        window.__lastDwgDiag = diagLines.join("\n");
         return {
           layers: Array.from(layerMap.values()),
           entities: parsedEntities,
