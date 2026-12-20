@@ -49,9 +49,90 @@ jobs:
       - name: Configure Android manifest and MainActivity intent receiver
         run: |
           sed -i "s/android:label=\"[^\"]*\"/android:label=\"${APP_NAME}\"/g" android/app/src/main/AndroidManifest.xml
+          if ! grep -q "android.permission.INTERNET" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' android/app/src/main/AndroidManifest.xml
+          fi
           if ! grep -q "usesCleartextTraffic" android/app/src/main/AndroidManifest.xml; then
             sed -i 's/<application/<application android:usesCleartextTraffic="true"/' android/app/src/main/AndroidManifest.xml
           fi
+          python3 - << 'PUB'
+          p = "pubspec.yaml"
+          s = open(p, "r", encoding="utf-8").read()
+          if "assets/web/libredwg/" not in s and "assets/web/" in s:
+              s = s.replace("- assets/web/", "- assets/web/\n    - assets/web/libredwg/", 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("Added assets/web/libredwg/ to pubspec.yaml")
+          PUB
+          python3 - << 'PY'
+          import os, glob
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, "r", encoding="utf-8").read()
+          if "application/acad" not in s:
+              intent = '''
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/acad" />
+                <data android:mimeType="application/x-acad" />
+                <data android:mimeType="application/autocad_dwg" />
+                <data android:mimeType="application/dwg" />
+                <data android:mimeType="application/x-dwg" />
+                <data android:mimeType="image/vnd.dwg" />
+                <data android:mimeType="image/x-dwg" />
+                <data android:mimeType="drawing/x-dwg" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="image/vnd.dxf" />
+                <data android:mimeType="image/x-dxf" />
+                <data android:mimeType="drawing/x-dxf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.dwg" />
+                <data android:pathPattern=".*\\.DWG" />
+                <data android:pathPattern=".*\\..*\\.dwg" />
+                <data android:pathPattern=".*\\..*\\.DWG" />
+                <data android:pathPattern=".*\\..*\\..*\\.dwg" />
+                <data android:pathPattern=".*\\..*\\..*\\.DWG" />
+                <data android:pathPattern=".*\\.dxf" />
+                <data android:pathPattern=".*\\.DXF" />
+                <data android:pathPattern=".*\\..*\\.dxf" />
+                <data android:pathPattern=".*\\..*\\.DXF" />
+                <data android:pathPattern=".*\\..*\\..*\\.dxf" />
+                <data android:pathPattern=".*\\..*\\..*\\.DXF" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/acad" />
+                <data android:mimeType="application/dwg" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="image/vnd.dwg" />
+                <data android:mimeType="image/vnd.dxf" />
+            </intent-filter>
+          '''
+              s = s.replace("</activity>", intent + "\n        </activity>", 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("Added assets/web/libredwg/ to pubspec.yaml")
+          PUB
           python3 - << 'PY'
           import os, glob
           p = "android/app/src/main/AndroidManifest.xml"
@@ -121,8 +202,14 @@ jobs:
               }}
 
               private fun handleIntent(intent: Intent?, notifyFlutter: Boolean) {{
-                  if (intent?.action != Intent.ACTION_VIEW) return
-                  val uri: Uri = intent.data ?: return
+                  val uri: Uri = when (intent?.action) {{
+                      Intent.ACTION_VIEW -> intent.data
+                      Intent.ACTION_SEND -> {{
+                          @Suppress("DEPRECATION")
+                          intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+                      }}
+                      else -> null
+                  }} ?: return
                   try {{
                       var displayName = "drawing.dwg"
                       contentResolver.query(uri, null, null, null, null)?.use {{ cursor ->
