@@ -50,6 +50,7 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
   Uint8List? _pendingBytes;
   String? _pendingName;
   bool _pageLoaded = false;
+  String? _serverError;
 
   @override
   void initState() {
@@ -85,6 +86,9 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
         NavigationDelegate(
           onPageFinished: (_) async {
             _pageLoaded = true;
+            if (_serverError != null) {
+              await _notifyJsError('로컬 서버 시작 실패: $_serverError');
+            }
             await _checkInitialIntent();
             if (_pendingBytes != null && _pendingName != null) {
               await _dispatchPendingFile();
@@ -134,7 +138,8 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
 
       await controller
           .loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
-    } catch (_) {
+    } catch (e) {
+      _serverError = e.toString();
       await controller.loadFlutterAsset('assets/web/index.html');
     }
 
