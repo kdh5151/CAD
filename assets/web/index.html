@@ -3605,9 +3605,15 @@
 
       async function getLibreDwg() {
         if (libreDwgInstance) return { libredwg: libreDwgInstance, Dwg_File_Type: libreDwgFileType };
-        const mod = await import("./libredwg/libredwg-web.js");
+        const jsUrl = "./libredwg/dist/libredwg-web.js";
+        const probe = await fetch(jsUrl);
+        if (!probe.ok) {
+          const detail = (await probe.text().catch(() => "")).slice(0, 200);
+          throw new Error(`libredwg HTTP ${probe.status} ${probe.statusText} (${location.href}) ${detail}`);
+        }
+        const mod = await import(jsUrl);
         const { LibreDwg, Dwg_File_Type } = mod;
-        libreDwgInstance = await LibreDwg.create("./libredwg/");
+        libreDwgInstance = await LibreDwg.create("./libredwg/wasm/");
         libreDwgFileType = Dwg_File_Type;
         return { libredwg: libreDwgInstance, Dwg_File_Type };
       }

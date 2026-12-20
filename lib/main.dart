@@ -128,9 +128,13 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
           final bytes =
               data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
           req.response.headers.set('Content-Type', _mimeType(reqPath));
+          req.response.headers.set('Access-Control-Allow-Origin', '*');
+          req.response.contentLength = bytes.length;
           req.response.add(bytes);
-        } catch (_) {
+        } catch (e) {
           req.response.statusCode = HttpStatus.notFound;
+          req.response.headers.set('Content-Type', 'text/plain; charset=utf-8');
+          req.response.write('Asset load failed for $reqPath: $e');
         } finally {
           await req.response.close();
         }
