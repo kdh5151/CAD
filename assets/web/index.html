@@ -1846,8 +1846,11 @@
           ys.push(y);
         }
         const stride = entities.length > 30000 ? Math.ceil(entities.length / 15000) : 1;
+        const layerVis = new Map();
+        for (const l of layers) layerVis.set(l.id, !!l.visible);
         for (let i = 0; i < entities.length; i += stride) {
           const e = entities[i];
+          if (layerVis.size && layerVis.get(e.layer) === false) continue;
           if (e.type === "line" || e.type === "dim") {
             inc(e.x1, e.y1); inc(e.x2, e.y2);
           } else if (e.type === "rect") {
@@ -2116,7 +2119,7 @@
           if (e.type === "rect") {
             const p1 = worldToScreen(e.x, e.y);
             const p2 = worldToScreen(e.x + e.w, e.y + e.h);
-            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
+            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
             ctx.strokeRect(
               Math.min(p1.x, p2.x),
               Math.min(p1.y, p2.y),
@@ -2130,7 +2133,7 @@
               ctx.lineWidth = isHoverLay ? 2.6 : 1.2;
               ctx.setLineDash([8, 4, 2, 4]);
             } else {
-              ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
+              ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
             }
             ctx.beginPath();
             ctx.moveTo(p1.x, p1.y);
@@ -2138,13 +2141,13 @@
             ctx.stroke();
           } else if (e.type === "circle") {
             const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
+            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
             ctx.beginPath();
             ctx.arc(c.x, c.y, Math.max(0.5, e.r * zoom), 0, Math.PI * 2);
             ctx.stroke();
           } else if (e.type === "arc") {
             const c = worldToScreen(e.cx, e.cy);
-            ctx.lineWidth = isHoverLay ? 2.4 : 1.05;
+            ctx.lineWidth = isHoverLay ? 2.2 : (zoom < 0.05 ? 0.75 : 1.0);
             // Canvas Y-down: negate CAD CCW angles
             const sRad = -(e.startDeg * Math.PI) / 180;
             const eRad = -(e.endDeg * Math.PI) / 180;
@@ -2153,12 +2156,16 @@
             ctx.stroke();
           } else if (e.type === "text") {
             const px = Math.abs(e.height * zoom);
-            if (px >= 5.5 && px <= 90) {
+            if (px >= 3.5 && px <= 96) {
               const p = worldToScreen(e.x, e.y);
-              ctx.font = `${Math.round(px)}px sans-serif`;
+              ctx.save();
+              ctx.translate(p.x, p.y);
+              if (e.rotation) ctx.rotate(-e.rotation);
+              ctx.font = `${Math.max(5, Math.round(px))}px sans-serif`;
               ctx.fillStyle = isHoverLay ? "#f87171" : layer.color;
               ctx.textBaseline = "bottom";
-              ctx.fillText(e.text, p.x, p.y);
+              ctx.fillText(e.text, 0, 0);
+              ctx.restore();
             }
           } else if (e.type === "dim") {
             const dx = e.x2 - e.x1;
@@ -3745,22 +3752,32 @@
         const layerMap = new Map();
         const parsedEntities = [];
         const MAX_ENTITIES = 180000;
-        const MAX_PER_INSERT = 2500;
+        const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
 
-        function ensureLayer(name, aci = 7) {
+        function ensureLayer(name, aci = 7, isVisible = true) {
           const id = (name || "0").toString().trim() || "0";
           if (!layerMap.has(id)) {
-            layerMap.set(id, { id, name: id, color: aciToHex(aci), visible: true });
+            const absAci = Math.abs(Number(aci) || 7);
+            layerMap.set(id, { id, name: id, color: aciToHex(absAci), visible: !!isVisible });
           }
           return id;
         }
 
-        // 1. Extract LAYER table
+        // 1. Extract LAYER table (honoring AutoCAD off / frozen / negative colorIndex flags)
         const layerRecords = db && db.tables && db.tables.LAYER && db.tables.LAYER.entries;
         if (Array.isArray(layerRecords)) {
           for (const rec of layerRecords) {
-            if (rec && rec.name) ensureLayer(rec.name, rec.colorIndex ?? rec.color ?? 7);
+            if (!rec || !rec.name) continue;
+            const rawColor = Number(rec.colorIndex ?? rec.color ?? 7);
+            const isOff =
+              rec.off === true ||
+              rec.isOff === true ||
+              rec.frozen === true ||
+              rec.isFrozen === true ||
+              (rawColor < 0) ||
+              (typeof rec.flag === "number" && (rec.flag & 1) !== 0);
+            ensureLayer(rec.name, rawColor, !isOff);
           }
         }
 
@@ -3792,7 +3809,7 @@
         }
 
         function emitEntity(e, m, parentLayer, depth) {
-          if (!e || !e.type || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
+          if (!e || !e.type || e.isVisible === false || e.invisible === true || parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
           const type = String(e.type).toUpperCase();
           const rawLayer = (e.layer || "0").toString().trim() || "0";
           const effectiveLayer = (rawLayer === "0" && parentLayer) ? parentLayer : rawLayer;
@@ -3910,12 +3927,13 @@
             }
           } else if (type === "TEXT" || type === "MTEXT" || type === "ATTRIB") {
             const anchor = e.startPoint || e.insertionPoint || e.position;
-            const rawText = e.text ?? e.string ?? e.contents ?? "";
+            const rawText = e.text ?? e.textString ?? e.value ?? e.string ?? e.contents ?? "";
             const txt = cleanMtext(rawText);
             if (txt && finitePt(anchor)) {
               const p = matApply(m, Number(anchor.x), Number(anchor.y));
-              const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 100) * scaleY);
-              parsedEntities.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h });
+              const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 180) * scaleY);
+              const rot = (Number(e.rotation) || 0) + Math.atan2(m.b, m.a);
+              parsedEntities.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot });
             }
           } else if ((type === "INSERT" || type === "DIMENSION") && depth < 8) {
             const blkName = e.name || e.blockName || e.block;
