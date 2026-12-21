@@ -2050,8 +2050,11 @@
         }
 
         let bestX = 0, bestY = 0, bestFound = false, bestD2 = tolSq;
+        let intX = 0, intY = 0, intFound = false, intD2 = tolSq;
         let midX = 0, midY = 0, midFound = false, midD2 = midTolSq;
         let nearX = 0, nearY = 0, nearFound = false, nearD2 = nearTolSq;
+        const nearSegs = [];
+        const MAX_NEAR_SEGS = 36;
 
         const checkEnd = (px, py) => {
           if (px < cMinX || px > cMaxX || py < cMinY || py > cMaxY) return;
@@ -2081,6 +2084,9 @@
           const px = x1 + t * dx, py = y1 + t * dy;
           const ex = px - wx, ey = py - wy;
           const d2 = ex * ex + ey * ey;
+          if (d2 <= tolSq && nearSegs.length < MAX_NEAR_SEGS * 4) {
+            nearSegs.push(x1, y1, x2, y2);
+          }
           if (d2 <= nearD2) {
             nearD2 = d2; nearX = px; nearY = py; nearFound = true;
           }
@@ -2145,11 +2151,80 @@
           return null;
         };
 
-        // Distance-competitive scoring so adjacent lines never get stolen by a farther endpoint:
-        // end gets a small 5px bonus, mid gets 2.5px bonus, near competes at true distance.
+        // True segment-segment intersection (교차점) check among nearby segments (<=36 segs, <0.05ms)
+        const nsLen = nearSegs.length;
+        for (let a = 0; a < nsLen; a += 4) {
+          const ax1 = nearSegs[a], ay1 = nearSegs[a + 1], ax2 = nearSegs[a + 2], ay2 = nearSegs[a + 3];
+          const dax = ax2 - ax1, day = ay2 - ay1;
+          for (let b = a + 4; b < nsLen; b += 4) {
+            const bx1 = nearSegs[b], by1 = nearSegs[b + 1], bx2 = nearSegs[b + 2], by2 = nearSegs[b + 3];
+            const dbx = bx2 - bx1, dby = by2 - by1;
+            const denom = dax * dby - day * dbx;
+            if (Math.abs(denom) < 1e-7) continue;
+            const dx = bx1 - ax1, dy = by1 - ay1;
+            const t = (dx * dby - dy * dbx) / denom;
+            const u = (dx * day - dy * dax) / denom;
+            if (t < -0.02 || t > 1.02 || u < -0.02 || u > 1.02) continue;
+            const ix = ax1 + t * dax, iy = ay1 + t * day;
+            if (ix < cMinX || ix > cMaxX || iy < cMinY || iy > cMaxY) continue;
+            const d2 = (ix - wx) * (ix - wx) + (iy - wy) * (iy - wy);
+            if (d2 <= intD2) {
+              intD2 = d2; intX = ix; intY = iy; intFound = true;
+            }
+          }
+        }
+
+        // Exact ortho intersection against anchor line (locks ΔY=0 on H / ΔX=0 on V)
+        if (anchor && nsLen >= 4) {
+          for (let a = 0; a < nsLen; a += 4) {
+            const ax1 = nearSegs[a], ay1 = nearSegs[a + 1], ax2 = nearSegs[a + 2], ay2 = nearSegs[a + 3];
+            const dax = ax2 - ax1, day = ay2 - ay1;
+            // Horizontal ray y = anchor.y intersecting a vertical-ish segment
+            if (Math.abs(day) > Math.abs(dax) * 0.2 && Math.abs(wy - anchor.y) <= tolWorld * 0.65) {
+              const t = (anchor.y - ay1) / day;
+              if (t >= -0.02 && t <= 1.02) {
+                const ix = ax1 + t * dax;
+                if (Math.abs(ix - wx) <= tolWorld) {
+                  const o = calcOrtho(ix, anchor.y, 0.08);
+                  if (o && o.axis === "H") {
+                    const d2 = (ix - wx) * (ix - wx) + (anchor.y - wy) * (anchor.y - wy);
+                    if (d2 <= intD2) {
+                      intD2 = d2; intX = ix; intY = anchor.y; intFound = true;
+                    }
+                  }
+                }
+              }
+            }
+            // Vertical ray x = anchor.x intersecting a horizontal-ish segment
+            if (Math.abs(dax) > Math.abs(day) * 0.2 && Math.abs(wx - anchor.x) <= tolWorld * 0.65) {
+              const t = (anchor.x - ax1) / dax;
+              if (t >= -0.02 && t <= 1.02) {
+                const iy = ay1 + t * day;
+                if (Math.abs(iy - wy) <= tolWorld) {
+                  const o = calcOrtho(anchor.x, iy, 0.08);
+                  if (o && o.axis === "V") {
+                    const d2 = (anchor.x - wx) * (anchor.x - wx) + (iy - wy) * (iy - wy);
+                    if (d2 <= intD2) {
+                      intD2 = d2; intX = anchor.x; intY = iy; intFound = true;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Distance-competitive scoring so adjacent lines never get stolen:
+        // int (교차점) -7px bonus, end -5px bonus, mid -2.5px bonus, near true distance.
+        const intScore = intFound ? Math.sqrt(intD2) - 7 / zoom : Infinity;
         const endScore = bestFound ? Math.sqrt(bestD2) - 5 / zoom : Infinity;
         const midScore = midFound ? Math.sqrt(midD2) - 2.5 / zoom : Infinity;
         const nearScore = nearFound ? Math.sqrt(nearD2) : Infinity;
+        if (intFound && intScore <= endScore && intScore <= midScore && intScore <= nearScore) {
+          const o = calcOrtho(intX, intY, 0.06);
+          if (o) return { x: intX, y: intY, kind: "int", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
+          return { x: intX, y: intY, kind: "int" };
+        }
         if (bestFound && endScore <= midScore && endScore <= nearScore) {
           const o = calcOrtho(bestX, bestY, 0.035);
           if (o) return { x: bestX, y: bestY, kind: "end", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
@@ -2162,7 +2237,11 @@
         }
         if (nearFound) {
           const o = calcOrtho(nearX, nearY, 0.06);
-          if (o) return { x: nearX, y: nearY, kind: "near", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
+          if (o && anchor) {
+            const ox = o.axis === "V" ? anchor.x : nearX;
+            const oy = o.axis === "H" ? anchor.y : nearY;
+            return { x: ox, y: oy, kind: "near", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
+          }
           return { x: nearX, y: nearY, kind: "near" };
         }
 
@@ -2348,9 +2427,11 @@
         const halfH = h / 2;
         const lw = zoom < 0.05 ? 0.75 : 1.0;
         const hoverLw = 2.2;
-        const minSegPx2 = entities.length > 150000
-          ? (zoom < 0.01 ? 4.0 : (zoom < 0.03 ? 1.8 : 0.8))
-          : (entities.length > 50000 ? (zoom < 0.02 ? 2.0 : 0.8) : (entities.length > 5000 ? 0.45 : 0.0));
+        const minSegPx2 = entities.length > 350000
+          ? (zoom < 0.01 ? 6.5 : (zoom < 0.03 ? 2.5 : 1.0))
+          : (entities.length > 150000
+            ? (zoom < 0.01 ? 4.0 : (zoom < 0.03 ? 1.8 : 0.8))
+            : (entities.length > 50000 ? (zoom < 0.02 ? 2.0 : 0.8) : (entities.length > 5000 ? 0.45 : 0.0)));
         const skipTinyText = entities.length > 150000 && zoom < 0.015;
 
         const layerById = new Map();
@@ -2783,14 +2864,16 @@
 
         // Coords & snap status pill inside bottom of loupe
         const tLoc = i18n[lang];
-        const snapTxt = activeSnap && activeSnap.kind === "end"
+        const snapTxt = activeSnap && activeSnap.kind === "int"
+          ? (activeSnap.orthoAxis ? `교차·${activeSnap.orthoDeg}° ` : "교차 · ")
+          : (activeSnap && activeSnap.kind === "end"
           ? (activeSnap.orthoAxis ? `${tLoc.snapEndLbl}·${activeSnap.orthoDeg}° ` : `${tLoc.snapEndLbl} · `)
           : (activeSnap && activeSnap.kind === "mid" ? (activeSnap.orthoAxis ? `중간·${activeSnap.orthoDeg}° ` : "중간 · ")
           : (activeSnap && activeSnap.kind === "near" ? (activeSnap.orthoAxis ? `선·${activeSnap.orthoDeg}° ` : "선 · ")
-          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : "")));
+          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : ""))));
         ctx.fillStyle = "rgba(15, 20, 28, 0.92)";
         ctx.fillRect(lx - 52, ly + r - 21, 104, 19);
-        ctx.fillStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "#e8eef7";
+        ctx.fillStyle = activeSnap && (activeSnap.kind === "end" || activeSnap.kind === "int") ? "#34d399" : "#e8eef7";
         ctx.font = "700 9.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -3018,6 +3101,16 @@
             ctx.stroke();
             ctx.strokeStyle = "#38bdf8";
             ctx.lineWidth = 2.8;
+            ctx.stroke();
+          } else if (activeSnap.kind === "int") {
+            ctx.beginPath();
+            ctx.moveTo(sp.x - 12, sp.y - 12); ctx.lineTo(sp.x + 12, sp.y + 12);
+            ctx.moveTo(sp.x + 12, sp.y - 12); ctx.lineTo(sp.x - 12, sp.y + 12);
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+            ctx.lineWidth = 6.0;
+            ctx.stroke();
+            ctx.strokeStyle = "#34d399";
+            ctx.lineWidth = 3.2;
             ctx.stroke();
           } else if (activeSnap.kind === "mid") {
             ctx.beginPath();
@@ -5104,8 +5197,8 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 500000;
-        const MAX_PER_INSERT = 15000;
+        const MAX_ENTITIES = 900000;
+        const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
         let truncatedInserts = 0;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
@@ -5412,10 +5505,11 @@
           emitEntity(e, idMat, null, 0);
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
-        // Pass 2: expand INSERT / DIMENSION blocks in original draw order with fair per-block cap
+        // Pass 2: expand INSERT / DIMENSION blocks in original draw order with balanced per-block cap
+        const effPerInsert = deferredBlocks.length > 1500 ? 3500 : MAX_PER_INSERT;
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
-          currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + MAX_PER_INSERT);
+          currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + effPerInsert);
           emitEntity(e, idMat, null, 0);
         }
         currentInsertLimit = MAX_ENTITIES;
