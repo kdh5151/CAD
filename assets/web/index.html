@@ -2427,11 +2427,13 @@
         const halfH = h / 2;
         const lw = zoom < 0.05 ? 0.75 : 1.0;
         const hoverLw = 2.2;
-        const minSegPx2 = entities.length > 350000
-          ? (zoom < 0.01 ? 6.5 : (zoom < 0.03 ? 2.5 : 1.0))
+        const minSegPx2 = entities.length > 700000
+          ? (zoom < 0.01 ? 8.5 : (zoom < 0.03 ? 3.2 : 1.2))
+          : (entities.length > 350000
+            ? (zoom < 0.01 ? 6.5 : (zoom < 0.03 ? 2.5 : 1.0))
           : (entities.length > 150000
             ? (zoom < 0.01 ? 4.0 : (zoom < 0.03 ? 1.8 : 0.8))
-            : (entities.length > 50000 ? (zoom < 0.02 ? 2.0 : 0.8) : (entities.length > 5000 ? 0.45 : 0.0)));
+            : (entities.length > 50000 ? (zoom < 0.02 ? 2.0 : 0.8) : (entities.length > 5000 ? 0.45 : 0.0))));
         const skipTinyText = entities.length > 150000 && zoom < 0.015;
 
         const layerById = new Map();
@@ -5197,8 +5199,8 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 900000;
-        const MAX_PER_INSERT = 6000;
+        const MAX_ENTITIES = 1200000;
+        const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
         let truncatedInserts = 0;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
@@ -5506,7 +5508,7 @@
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
         // Pass 2: expand INSERT / DIMENSION blocks in original draw order with balanced per-block cap
-        const effPerInsert = deferredBlocks.length > 1500 ? 3500 : MAX_PER_INSERT;
+        const effPerInsert = deferredBlocks.length > 2000 ? 4500 : MAX_PER_INSERT;
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
           currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + effPerInsert);
