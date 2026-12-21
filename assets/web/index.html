@@ -125,6 +125,11 @@
       transition: background 0.15s, color 0.15s, border-color 0.15s;
     }
     .chip-btn:hover { color: var(--text); border-color: #415572; }
+    .chip-btn.active-crop {
+      background: rgba(245, 158, 11, 0.22);
+      border-color: rgba(251, 191, 36, 0.72);
+      color: #fde68a;
+    }
     .chip-btn.active-green {
       color: #4ade80;
       background: rgba(34, 197, 94, 0.14);
@@ -888,6 +893,7 @@
           </svg>
         </button>
         <button id="btnSnap" class="chip-btn active-green" title="스냅">스냅</button>
+        <button id="btnCrop" class="chip-btn" title="영역 자르기">자르기</button>
         <button id="btnPdf" class="chip-btn pdf-btn" title="PDF 출력">PDF</button>
         <select id="langSelect" class="lang-select" aria-label="Language">
           <option value="ko">한국어</option>
@@ -908,7 +914,6 @@
         <div class="hud-pill">
           <span>X <strong id="hudX">0</strong></span>
           <span>Y <strong id="hudY">0</strong></span>
-          <span style="color:#60a5fa;font-weight:600;margin-left:4px;">진단</span>
           <span class="hide-xs">|</span>
           <span class="hide-xs" id="hudLayerInfo">레이어 4/4</span>
         </div>
@@ -1692,6 +1697,24 @@
       const btnRedo = document.getElementById("btnRedo");
       const btnPdf = document.getElementById("btnPdf");
       const btnSnap = document.getElementById("btnSnap");
+      const btnCrop = document.getElementById("btnCrop");
+      let viewCropMode = false;
+      let viewCropRect = null;
+      let cropDragStart = null;
+      let cropDragCurr = null;
+      function updateCropButton() {
+        if (!btnCrop) return;
+        if (viewCropMode) {
+          btnCrop.textContent = "취소";
+          btnCrop.classList.add("active-crop");
+        } else if (viewCropRect) {
+          btnCrop.textContent = "자르기 해제";
+          btnCrop.classList.add("active-crop");
+        } else {
+          btnCrop.textContent = "자르기";
+          btnCrop.classList.remove("active-crop");
+        }
+      }
       const langSelect = document.getElementById("langSelect");
 
       const hudX = document.getElementById("hudX");
@@ -1908,62 +1931,109 @@
         render();
       }
 
-      // ---- Snap points (only from visible layers) ----
-      function getSnapPoints() {
-        const pts = [];
-        for (const e of entities) {
-          if (!isLayerVisible(e.layer)) continue;
-          if (e.type === "line") {
-            pts.push({ x: e.x1, y: e.y1 }, { x: e.x2, y: e.y2 });
-          } else if (e.type === "rect") {
-            pts.push(
-              { x: e.x, y: e.y },
-              { x: e.x + e.w, y: e.y },
-              { x: e.x + e.w, y: e.y + e.h },
-              { x: e.x, y: e.y + e.h },
-              { x: e.x + e.w / 2, y: e.y },
-              { x: e.x + e.w / 2, y: e.y + e.h },
-              { x: e.x, y: e.y + e.h / 2 },
-              { x: e.x + e.w, y: e.y + e.h / 2 }
-            );
-          } else if (e.type === "circle") {
-            pts.push(
-              { x: e.cx, y: e.cy },
-              { x: e.cx + e.r, y: e.cy },
-              { x: e.cx - e.r, y: e.cy },
-              { x: e.cx, y: e.cy + e.r },
-              { x: e.cx, y: e.cy - e.r }
-            );
-          } else if (e.type === "arc") {
-            const a1 = (e.startDeg * Math.PI) / 180;
-            const a2 = (e.endDeg * Math.PI) / 180;
-            pts.push(
-              { x: e.cx, y: e.cy },
-              { x: e.cx + Math.cos(a1) * e.r, y: e.cy + Math.sin(a1) * e.r },
-              { x: e.cx + Math.cos(a2) * e.r, y: e.cy + Math.sin(a2) * e.r }
-            );
-          }
-        }
-        return pts;
+      // ---- Fast spatial-culled snap + 90° ortho/polar tracking ----
+      function getTrackRefPoint() {
+        if (mode === "measure" && pendingStart) return pendingStart;
+        if (mode === "area" && pendingAreaPts.length) return pendingAreaPts[pendingAreaPts.length - 1];
+        if (mode === "angle" && pendingAnglePts.length) return pendingAnglePts[0];
+        return null;
       }
 
-      function applySnap(wx, wy) {
+      function applySnap(wx, wy, refPt = null) {
         if (!snapOn) {
           return { x: Math.round(wx * 10) / 10, y: Math.round(wy * 10) / 10, kind: null };
         }
-        // Larger, stickier snap radius for endpoints/centers on mobile touch
         const tolWorld = 24 / zoom;
-        let best = null;
-        let bestD = tolWorld;
-        for (const p of getSnapPoints()) {
-          const d = Math.hypot(p.x - wx, p.y - wy);
-          if (d <= bestD) {
-            bestD = d;
-            best = p;
+        const tolSq = tolWorld * tolWorld;
+        const cMinX = viewCropRect ? Math.max(wx - tolWorld, viewCropRect.minX - tolWorld) : wx - tolWorld;
+        const cMaxX = viewCropRect ? Math.min(wx + tolWorld, viewCropRect.maxX + tolWorld) : wx + tolWorld;
+        const cMinY = viewCropRect ? Math.max(wy - tolWorld, viewCropRect.minY - tolWorld) : wy - tolWorld;
+        const cMaxY = viewCropRect ? Math.min(wy + tolWorld, viewCropRect.maxY + tolWorld) : wy + tolWorld;
+
+        // Build O(1) layer visibility map once per snap call (never layers.find in loop)
+        const layerVis = new Map();
+        for (let i = 0; i < layers.length; i++) {
+          const l = layers[i];
+          layerVis.set(l.id, !!l.visible);
+        }
+
+        let bestX = 0, bestY = 0, bestFound = false, bestD2 = tolSq;
+        const checkPt = (px, py) => {
+          if (px < cMinX || px > cMaxX || py < cMinY || py > cMaxY) return;
+          const dx = px - wx, dy = py - wy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= bestD2) {
+            bestD2 = d2;
+            bestX = px;
+            bestY = py;
+            bestFound = true;
+          }
+        };
+
+        const len = entities.length;
+        for (let i = 0; i < len; i++) {
+          const e = entities[i];
+          if (!layerVis.get(e.layer)) continue;
+          const t = e.type;
+          if (t === "line") {
+            checkPt(e.x1, e.y1);
+            checkPt(e.x2, e.y2);
+          } else if (t === "rect") {
+            const x0 = e.x, y0 = e.y, x1 = e.x + e.w, y1 = e.y + e.h;
+            const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
+            checkPt(x0, y0); checkPt(x1, y0); checkPt(x1, y1); checkPt(x0, y1);
+            checkPt(mx, y0); checkPt(mx, y1); checkPt(x0, my); checkPt(x1, my);
+          } else if (t === "circle") {
+            const cx = e.cx, cy = e.cy, r = e.r;
+            checkPt(cx, cy);
+            checkPt(cx + r, cy); checkPt(cx - r, cy);
+            checkPt(cx, cy + r); checkPt(cx, cy - r);
+          } else if (t === "arc") {
+            const cx = e.cx, cy = e.cy, r = e.r;
+            const a1 = (e.startDeg * Math.PI) / 180;
+            const a2 = (e.endDeg * Math.PI) / 180;
+            checkPt(cx, cy);
+            checkPt(cx + Math.cos(a1) * r, cy + Math.sin(a1) * r);
+            checkPt(cx + Math.cos(a2) * r, cy + Math.sin(a2) * r);
           }
         }
-        if (best) return { x: best.x, y: best.y, kind: "end" };
-        // Smooth free tracking when not locked onto an endpoint/center
+
+        // Check 0/90/180/270-degree ortho tracking relative to refPt
+        const anchor = refPt || getTrackRefPoint();
+        let orthoAxis = null, orthoDeg = 0;
+        if (anchor) {
+          const tx = bestFound ? bestX : wx;
+          const ty = bestFound ? bestY : wy;
+          const dx = tx - anchor.x;
+          const dy = ty - anchor.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 8 / zoom) {
+            const sinTol = bestFound ? 0.035 : 0.122; // ~2 deg when endpoint locked, ~7 deg in free space
+            const absDx = Math.abs(dx), absDy = Math.abs(dy);
+            if (absDy / dist < sinTol && absDy <= absDx) {
+              orthoAxis = "H";
+              orthoDeg = dx >= 0 ? 0 : 180;
+            } else if (absDx / dist < sinTol && absDx < absDy) {
+              orthoAxis = "V";
+              orthoDeg = dy >= 0 ? 90 : 270;
+            }
+          }
+        }
+
+        if (bestFound) {
+          if (orthoAxis && anchor) {
+            return { x: bestX, y: bestY, kind: "end", orthoAxis, orthoDeg, orthoRef: anchor };
+          }
+          return { x: bestX, y: bestY, kind: "end" };
+        }
+
+        if (orthoAxis && anchor) {
+          const ox = orthoAxis === "V" ? anchor.x : Math.round(wx * 10) / 10;
+          const oy = orthoAxis === "H" ? anchor.y : Math.round(wy * 10) / 10;
+          return { x: ox, y: oy, kind: "ortho", orthoAxis, orthoDeg, orthoRef: anchor };
+        }
+
+        // Smooth free tracking when not locked onto an endpoint/center or ortho ray
         return {
           x: Math.round(wx * 10) / 10,
           y: Math.round(wy * 10) / 10,
@@ -2108,6 +2178,15 @@
 
       function drawEntities() {
         const { w, h } = getCanvasSize();
+        const __hasCrop = !!viewCropRect;
+        if (__hasCrop) {
+          const _cp1 = worldToScreen(viewCropRect.minX, viewCropRect.maxY);
+          const _cp2 = worldToScreen(viewCropRect.maxX, viewCropRect.minY);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(_cp1.x, _cp1.y, _cp2.x - _cp1.x, _cp2.y - _cp1.y);
+          ctx.clip();
+        }
         const pad = 20 / zoom;
         const minWx = camX - w / (2 * zoom) - pad;
         const maxWx = camX + w / (2 * zoom) + pad;
@@ -2290,6 +2369,17 @@
         const txt = labelPrefix ? `${labelPrefix} · ${fmt(d)} mm` : `${fmt(d)} mm`;
         drawBadgeLabel(txt, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 14, isHighlighted ? "rgba(56,189,248,0.9)" : "rgba(250,204,21,0.75)", isHighlighted ? "#bae6fd" : "#fef08a");
         ctx.restore();
+        if (__hasCrop) {
+          ctx.restore();
+          const _cp1 = worldToScreen(viewCropRect.minX, viewCropRect.maxY);
+          const _cp2 = worldToScreen(viewCropRect.maxX, viewCropRect.minY);
+          ctx.save();
+          ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 4]);
+          ctx.strokeRect(_cp1.x, _cp1.y, _cp2.x - _cp1.x, _cp2.y - _cp1.y);
+          ctx.restore();
+        }
       }
 
       function drawLoupe() {
@@ -2306,6 +2396,9 @@
         const mag = 2.6;
         const zoomM = zoom * mag;
         const centerW = loupeTargetWorld;
+        const isEndSnap = activeSnap && activeSnap.kind === "end";
+        const isOrthoSnap = activeSnap && (activeSnap.kind === "ortho" || activeSnap.orthoAxis);
+        const accentStroke = isEndSnap ? "rgba(34,197,94,0.9)" : (isOrthoSnap ? "rgba(56,189,248,0.92)" : "rgba(250,204,21,0.85)");
 
         function wToL(wx, wy) {
           return {
@@ -2318,7 +2411,7 @@
         // Leader line connecting finger/touch dot to loupe center
         const spSnap = worldToScreen(centerW.x, centerW.y);
         ctx.save();
-        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "rgba(34,197,94,0.85)" : "rgba(250,204,21,0.65)";
+        ctx.strokeStyle = isEndSnap ? "rgba(34,197,94,0.85)" : (isOrthoSnap ? "rgba(56,189,248,0.85)" : "rgba(250,204,21,0.65)");
         ctx.lineWidth = 1.4;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
@@ -2329,7 +2422,7 @@
         // Finger-under marker dot at exact snapped world point
         ctx.beginPath();
         ctx.arc(spSnap.x, spSnap.y, 7, 0, Math.PI * 2);
-        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "#22c55e" : "#facc15";
+        ctx.strokeStyle = isEndSnap ? "#22c55e" : (isOrthoSnap ? "#38bdf8" : "#facc15");
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
@@ -2349,9 +2442,12 @@
         ctx.arc(lx, ly, r, 0, Math.PI * 2);
         ctx.clip();
 
-        // Magnified grid (5mm)
+        // Dynamic magnified grid (max ~8 lines regardless of zoom level)
         const spanW = r / zoomM;
-        const step = 5;
+        const rawStep = Math.max(1e-6, spanW * 0.45);
+        const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
+        const frac = rawStep / pow10;
+        const step = frac <= 1 ? pow10 : (frac <= 2 ? 2 * pow10 : (frac <= 5 ? 5 * pow10 : 10 * pow10));
         ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -2365,48 +2461,109 @@
         }
         ctx.stroke();
 
-        // Magnified visible entities
-        for (const e of entities) {
-          const layer = layers.find(l => l.id === e.layer);
+        // Fast O(1) layer lookup + bbox culling + color-batched line drawing inside loupe
+        const lPad = spanW * 0.12;
+        const minLx = centerW.x - spanW - lPad;
+        const maxLx = centerW.x + spanW + lPad;
+        const minLy = centerW.y - spanW - lPad;
+        const maxLy = centerW.y + spanW + lPad;
+        const layerById = new Map();
+        for (let i = 0; i < layers.length; i++) layerById.set(layers[i].id, layers[i]);
+
+        const lBatches = new Map();
+        ctx.lineWidth = 2.0;
+        for (let i = 0; i < entities.length; i++) {
+          const e = entities[i];
+          const layer = layerById.get(e.layer);
           if (!layer || !layer.visible) continue;
-          ctx.save();
-          ctx.strokeStyle = layer.color;
-          ctx.lineWidth = 2.2;
-          if (e.type === "rect") {
-            const p1 = wToL(e.x, e.y);
-            const p2 = wToL(e.x + e.w, e.y + e.h);
-            ctx.strokeRect(Math.min(p1.x, p2.x), Math.min(p1.y, p2.y), Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y));
-          } else if (e.type === "line") {
-            const p1 = wToL(e.x1, e.y1);
-            const p2 = wToL(e.x2, e.y2);
+          const t = e.type;
+          if (t === "line") {
+            if ((e.x1 < minLx && e.x2 < minLx) || (e.x1 > maxLx && e.x2 > maxLx) ||
+                (e.y1 < minLy && e.y2 < minLy) || (e.y1 > maxLy && e.y2 > maxLy)) continue;
             if (e.layer === "centerline") {
+              ctx.save();
+              ctx.strokeStyle = layer.color;
               ctx.lineWidth = 1.4;
               ctx.setLineDash([8, 4, 2, 4]);
+              const p1 = wToL(e.x1, e.y1), p2 = wToL(e.x2, e.y2);
+              ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+              ctx.restore();
+            } else {
+              let arr = lBatches.get(layer.color);
+              if (!arr) { arr = []; lBatches.set(layer.color, arr); }
+              arr.push(
+                lx + (e.x1 - centerW.x) * zoomM,
+                ly - (e.y1 - centerW.y) * zoomM,
+                lx + (e.x2 - centerW.x) * zoomM,
+                ly - (e.y2 - centerW.y) * zoomM
+              );
             }
-            ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-          } else if (e.type === "circle") {
+          } else if (t === "rect") {
+            if (e.x + e.w < minLx || e.x > maxLx || e.y + e.h < minLy || e.y > maxLy) continue;
+            const p1 = wToL(e.x, e.y), p2 = wToL(e.x + e.w, e.y + e.h);
+            ctx.strokeStyle = layer.color;
+            ctx.strokeRect(Math.min(p1.x, p2.x), Math.min(p1.y, p2.y), Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y));
+          } else if (t === "circle") {
+            if (e.cx + e.r < minLx || e.cx - e.r > maxLx || e.cy + e.r < minLy || e.cy - e.r > maxLy) continue;
             const c = wToL(e.cx, e.cy);
+            ctx.strokeStyle = layer.color;
             ctx.beginPath(); ctx.arc(c.x, c.y, e.r * zoomM, 0, Math.PI * 2); ctx.stroke();
-            // Center mark inside loupe for easy hole-center focus
             ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
             ctx.lineWidth = 1.2;
             ctx.beginPath();
             ctx.moveTo(c.x - 6, c.y); ctx.lineTo(c.x + 6, c.y);
             ctx.moveTo(c.x, c.y - 6); ctx.lineTo(c.x, c.y + 6);
             ctx.stroke();
-          } else if (e.type === "dim") {
+            ctx.lineWidth = 2.0;
+          } else if (t === "arc") {
+            if (e.cx + e.r < minLx || e.cx - e.r > maxLx || e.cy + e.r < minLy || e.cy - e.r > maxLy) continue;
+            const c = wToL(e.cx, e.cy);
+            ctx.strokeStyle = layer.color;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, e.r * zoomM, (-e.endDeg * Math.PI) / 180, (-e.startDeg * Math.PI) / 180);
+            ctx.stroke();
+          } else if (t === "dim") {
+            if ((e.x1 < minLx && e.x2 < minLx) || (e.x1 > maxLx && e.x2 > maxLx) ||
+                (e.y1 < minLy && e.y2 < minLy) || (e.y1 > maxLy && e.y2 > maxLy)) continue;
             const dx = e.x2 - e.x1, dy = e.y2 - e.y1, len = Math.hypot(dx, dy) || 1;
             const nx = -dy / len, ny = dx / len, sign = e.offset >= 0 ? 1 : -1, o = Math.abs(e.offset);
             const a = wToL(e.x1, e.y1), b = wToL(e.x2, e.y2);
             const a2 = wToL(e.x1 + nx * o * sign, e.y1 + ny * o * sign);
             const b2 = wToL(e.x2 + nx * o * sign, e.y2 + ny * o * sign);
+            ctx.strokeStyle = layer.color;
             ctx.lineWidth = 1.2;
             ctx.beginPath();
             ctx.moveTo(a.x, a.y); ctx.lineTo(a2.x, a2.y);
             ctx.moveTo(b.x, b.y); ctx.lineTo(b2.x, b2.y);
             ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y);
             ctx.stroke();
+            ctx.lineWidth = 2.0;
           }
+        }
+        ctx.lineWidth = 2.0;
+        for (const [col, segs] of lBatches) {
+          ctx.strokeStyle = col;
+          ctx.beginPath();
+          for (let j = 0; j < segs.length; j += 4) {
+            ctx.moveTo(segs[j], segs[j + 1]);
+            ctx.lineTo(segs[j + 2], segs[j + 3]);
+          }
+          ctx.stroke();
+        }
+
+        // Ortho tracking guide ray inside loupe
+        if (isOrthoSnap && activeSnap.orthoAxis) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          if (activeSnap.orthoAxis === "H") {
+            ctx.moveTo(lx - r, ly); ctx.lineTo(lx + r, ly);
+          } else {
+            ctx.moveTo(lx, ly - r); ctx.lineTo(lx, ly + r);
+          }
+          ctx.stroke();
           ctx.restore();
         }
 
@@ -2433,8 +2590,8 @@
         // Coords & snap status pill inside bottom of loupe
         const tLoc = i18n[lang];
         const snapTxt = activeSnap && activeSnap.kind === "end"
-          ? `${tLoc.snapEndLbl} · `
-          : "";
+          ? (activeSnap.orthoAxis ? `${tLoc.snapEndLbl}·${activeSnap.orthoDeg}° ` : `${tLoc.snapEndLbl} · `)
+          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : "");
         ctx.fillStyle = "rgba(15, 20, 28, 0.92)";
         ctx.fillRect(lx - 52, ly + r - 21, 104, 19);
         ctx.fillStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "#e8eef7";
@@ -2608,18 +2765,74 @@
           drawMeasurement(pendingStart, pointerWorld, true);
         }
 
-        if ((mode === "measure" || mode === "area" || mode === "angle") && activeSnap) {
+        if ((mode === "measure" || mode === "area" || mode === "angle") && activeSnap && activeSnap.orthoAxis && activeSnap.orthoRef) {
+          const refS = worldToScreen(activeSnap.orthoRef.x, activeSnap.orthoRef.y);
+          const curS = worldToScreen(activeSnap.x, activeSnap.y);
+          ctx.save();
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.8)";
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          if (activeSnap.orthoAxis === "H") {
+            ctx.moveTo(0, refS.y);
+            ctx.lineTo(w, refS.y);
+          } else {
+            ctx.moveTo(refS.x, 0);
+            ctx.lineTo(refS.x, h);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const midX = (refS.x + curS.x) * 0.5 + (activeSnap.orthoAxis === "V" ? 20 : 0);
+          const midY = (refS.y + curS.y) * 0.5 + (activeSnap.orthoAxis === "H" ? -16 : 0);
+          ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+          ctx.fillRect(midX - 20, midY - 9, 40, 18);
+          ctx.fillStyle = "#38bdf8";
+          ctx.font = "700 10px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`${activeSnap.orthoDeg}°`, midX, midY);
+          ctx.restore();
+        }
+
+                if ((mode === "measure" || mode === "area" || mode === "angle") && activeSnap) {
           const sp = worldToScreen(activeSnap.x, activeSnap.y);
           if (activeSnap.kind === "end") {
             ctx.strokeStyle = "#22c55e";
             ctx.lineWidth = 2;
             ctx.strokeRect(sp.x - 6, sp.y - 6, 12, 12);
+          } else if (activeSnap.kind === "ortho") {
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(sp.x, sp.y - 7); ctx.lineTo(sp.x + 7, sp.y);
+            ctx.lineTo(sp.x, sp.y + 7); ctx.lineTo(sp.x - 7, sp.y);
+            ctx.closePath(); ctx.stroke();
           } else if (activeSnap.kind === "grid") {
             ctx.fillStyle = "rgba(56, 189, 248, 0.85)";
             ctx.beginPath();
             ctx.arc(sp.x, sp.y, 3.2, 0, Math.PI * 2);
             ctx.fill();
           }
+        }
+
+        if (viewCropMode && cropDragStart && cropDragCurr) {
+          const s1 = worldToScreen(Math.min(cropDragStart.x, cropDragCurr.x), Math.max(cropDragStart.y, cropDragCurr.y));
+          const s2 = worldToScreen(Math.max(cropDragStart.x, cropDragCurr.x), Math.min(cropDragStart.y, cropDragCurr.y));
+          const rw = s2.x - s1.x;
+          const rh = s2.y - s1.y;
+          ctx.save();
+          ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+          ctx.beginPath();
+          ctx.rect(0, 0, w, h);
+          ctx.rect(s1.x, s1.y, rw, rh);
+          ctx.fill("evenodd");
+          ctx.fillStyle = "rgba(245, 158, 11, 0.12)";
+          ctx.fillRect(s1.x, s1.y, rw, rh);
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 4]);
+          ctx.strokeRect(s1.x, s1.y, rw, rh);
+          ctx.restore();
         }
 
         drawLoupe();
@@ -2961,6 +3174,30 @@
         snapOn = !snapOn;
         btnSnap.classList.toggle("active-green", snapOn);
         showToast(snapOn ? i18n[lang].toastSnapOn : i18n[lang].toastSnapOff);
+      });
+
+      btnCrop.addEventListener("click", () => {
+        if (viewCropMode) {
+          viewCropMode = false;
+          cropDragStart = null;
+          cropDragCurr = null;
+          updateCropButton();
+          render();
+          return;
+        }
+        if (viewCropRect) {
+          viewCropRect = null;
+          updateCropButton();
+          showToast("영역 자르기를 해제했습니다.");
+          render();
+          return;
+        }
+        viewCropMode = true;
+        cropDragStart = null;
+        cropDragCurr = null;
+        updateCropButton();
+        showToast("드래그해서 남길 영역을 선택하세요");
+        render();
       });
 
       btnPan.addEventListener("click", () => setMode("pan"));
@@ -4492,6 +4729,11 @@
         angleMeas = [];
         pendingAnglePts = [];
         highlightedMeasId = null;
+        viewCropMode = false;
+        viewCropRect = null;
+        cropDragStart = null;
+        cropDragCurr = null;
+        updateCropButton();
         historyPast = [];
         historyFuture = [];
         updateUndoButtons();
@@ -4508,14 +4750,6 @@
       const statusModalBody = document.getElementById("statusModalBody");
       const btnStatusModalClose = document.getElementById("btnStatusModalClose");
       btnStatusModalClose.addEventListener("click", () => statusModal.classList.remove("open"));
-      const hudPillEl = document.getElementById("hudX") && document.getElementById("hudX").closest(".hud-pill");
-      if (hudPillEl) {
-        hudPillEl.style.cursor = "pointer";
-        hudPillEl.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          showStatusModal("XCLIP / DWG 진단 정보", window.__lastDwgDiag || "아직 DWG 파일이 열리지 않았습니다.");
-        });
-      }
       statusModal.addEventListener("click", (ev) => {
         if (ev.target === statusModal) statusModal.classList.remove("open");
       });
@@ -4652,11 +4886,21 @@ ${msg}`);
         // Two-finger pinch zoom & pan
         if (activePointers.size === 2) {
           isPanning = false;
+          cropDragStart = null;
+          cropDragCurr = null;
           const [p1, p2] = Array.from(activePointers.values());
           pinchStartDist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
           pinchStartZoom = zoom;
           const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
           pinchStartMidWorld = screenToWorld(mid.x, mid.y);
+          return;
+        }
+
+        if (viewCropMode && ev.button !== 1) {
+          const wPt = screenToWorld(pos.x, pos.y);
+          cropDragStart = wPt;
+          cropDragCurr = wPt;
+          render();
           return;
         }
 
@@ -4691,7 +4935,7 @@ ${msg}`);
 
         if (mode === "measure" || mode === "area" || mode === "angle") {
           const wRaw = screenToWorld(pos.x, pos.y);
-          const snapped = applySnap(wRaw.x, wRaw.y);
+          const snapped = applySnap(wRaw.x, wRaw.y, getTrackRefPoint());
           isMeasureHolding = true;
           loupeScreenPos = pos;
           loupeTargetWorld = { x: snapped.x, y: snapped.y };
@@ -4717,10 +4961,19 @@ ${msg}`);
           return;
         }
 
+        if (viewCropMode && cropDragStart) {
+          cropDragCurr = screenToWorld(pos.x, pos.y);
+          render();
+          return;
+        }
+
         const wRaw = screenToWorld(pos.x, pos.y);
-        const snapped = applySnap(wRaw.x, wRaw.y);
+        const needSnap = isMeasureHolding || mode === "measure" || mode === "area" || mode === "angle";
+        const snapped = needSnap
+          ? applySnap(wRaw.x, wRaw.y, getTrackRefPoint())
+          : { x: Math.round(wRaw.x * 10) / 10, y: Math.round(wRaw.y * 10) / 10, kind: null };
         pointerWorld = { x: snapped.x, y: snapped.y };
-        activeSnap = snapped;
+        activeSnap = needSnap ? snapped : null;
         hudX.textContent = Math.round(snapped.x);
         hudY.textContent = Math.round(snapped.y);
 
@@ -4744,6 +4997,25 @@ ${msg}`);
       function endPointer(ev) {
         activePointers.delete(ev.pointerId);
         if (activePointers.size < 2) pinchStartDist = null;
+        if (viewCropMode && cropDragStart && cropDragCurr) {
+          const s1 = worldToScreen(cropDragStart.x, cropDragStart.y);
+          const s2 = worldToScreen(cropDragCurr.x, cropDragCurr.y);
+          if (Math.abs(s2.x - s1.x) > 12 && Math.abs(s2.y - s1.y) > 12) {
+            viewCropRect = {
+              minX: Math.min(cropDragStart.x, cropDragCurr.x),
+              maxX: Math.max(cropDragStart.x, cropDragCurr.x),
+              minY: Math.min(cropDragStart.y, cropDragCurr.y),
+              maxY: Math.max(cropDragStart.y, cropDragCurr.y),
+            };
+            viewCropMode = false;
+            showToast("선택한 영역만 표시합니다. '자르기 해제'로 복원");
+          }
+          cropDragStart = null;
+          cropDragCurr = null;
+          updateCropButton();
+          render();
+          return;
+        }
         if (isPanning) {
           isPanning = false;
           panStartScreen = null;
