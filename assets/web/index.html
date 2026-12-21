@@ -4543,6 +4543,17 @@
               for (const h of expanded) {
                 if (!filters.has(h)) filters.set(h, { poly, source: "raw", isWorld: true });
               }
+              // AutoCAD stores SPATIAL_FILTER inside ACAD_FILTER dict immediately after
+              // the INSERT's ExtensionDictionary (e.g. extDict=0x80, ACAD_FILTER=0x81, INSERT=0x7F).
+              // Register (owner - 1) so ownerDictionaryHardId matches directly even when
+              // libredwg-web omits DICTIONARY handle traversal.
+              for (const h of owners) {
+                const nVal = parseInt(h, 16);
+                if (Number.isFinite(nVal) && nVal > 1) {
+                  const prev1 = (nVal - 1).toString(16).toUpperCase();
+                  if (!filters.has(prev1)) filters.set(prev1, { poly, source: "raw-extdict", isWorld: true });
+                }
+              }
               if (i < 3) {
                 const p0 = poly[0];
                 const p1 = poly[2] || poly[poly.length - 1];
@@ -4554,6 +4565,7 @@
           trace.push("csf err: " + (err && err.message));
         }
 
+        trace.push(`filters.size=${filters.size}`);
         window.__xclipTrace = trace;
         return filters;
       }
