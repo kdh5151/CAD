@@ -2059,13 +2059,17 @@
           return null;
         };
 
-        // Priority: end > mid > nearest (on straight line) > ortho > free
-        if (bestFound) {
+        // Distance-competitive scoring so adjacent lines never get stolen by a farther endpoint:
+        // end gets a small 5px bonus, mid gets 2.5px bonus, near competes at true distance.
+        const endScore = bestFound ? Math.sqrt(bestD2) - 5 / zoom : Infinity;
+        const midScore = midFound ? Math.sqrt(midD2) - 2.5 / zoom : Infinity;
+        const nearScore = nearFound ? Math.sqrt(nearD2) : Infinity;
+        if (bestFound && endScore <= midScore && endScore <= nearScore) {
           const o = calcOrtho(bestX, bestY, 0.035);
           if (o) return { x: bestX, y: bestY, kind: "end", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
           return { x: bestX, y: bestY, kind: "end" };
         }
-        if (midFound) {
+        if (midFound && midScore <= nearScore) {
           const o = calcOrtho(midX, midY, 0.045);
           if (o) return { x: midX, y: midY, kind: "mid", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
           return { x: midX, y: midY, kind: "mid" };
@@ -4801,7 +4805,8 @@
             for (let k = 0; k + 1 < pts.length; k++) {
               emitBulgeSeg(localOut, lid, m, pts[k], pts[k + 1], pts[k].bulge);
             }
-            const isClosed = !!(e.flag & 1) || !!e.closed;
+            const __fl = Number(e.flag ?? e.flags ?? 0);
+            const isClosed = !!((__fl & 1) || (__fl & 512)) || e.closed === true || e.isClosed === true || e.isclosed === true;
             if (isClosed && pts.length > 2) {
               const last = pts[pts.length - 1];
               emitBulgeSeg(localOut, lid, m, last, pts[0], last.bulge);
