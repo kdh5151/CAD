@@ -162,7 +162,28 @@ jobs:
               open(manifest_path, "w", encoding="utf-8").write(manifest)
               print("Updated AndroidManifest.xml with DWG/DXF intent filters")
 
-          # 3. Write MainActivity.kt supporting ACTION_VIEW and ACTION_SEND
+          # 2b. Add FileProvider for native share sheet
+          os.makedirs("android/app/src/main/res/xml", exist_ok=True)
+          with open("android/app/src/main/res/xml/file_paths.xml", "w", encoding="utf-8") as xf:
+              xf.write('<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="shared" path="." />\n</paths>\n')
+          manifest = open(manifest_path, "r", encoding="utf-8").read()
+          if "androidx.core.content.FileProvider" not in manifest:
+              provider_xml = """
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+"""
+              manifest = manifest.replace("</application>", provider_xml + "    </application>", 1)
+              open(manifest_path, "w", encoding="utf-8").write(manifest)
+              print("Added FileProvider to AndroidManifest.xml")
+
+          # 3. Write MainActivity.kt supporting ACTION_VIEW, ACTION_SEND, Gallery Save, PDF Save, and Share
           kt_files = glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True)
           if kt_files:
               kt_path = kt_files[0]
@@ -170,10 +191,15 @@ jobs:
               pkg = orig.splitlines()[0] if orig.startswith("package ") else "package com.pocketcad.viewer.pocketcad_2d_viewer"
               kt_code = f'''{pkg}
 
+          import android.content.ContentValues
           import android.content.Intent
           import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
+          import android.os.Environment
+          import android.provider.MediaStore
           import android.provider.OpenableColumns
+          import androidx.core.content.FileProvider
           import io.flutter.embedding.android.FlutterActivity
           import io.flutter.embedding.engine.FlutterEngine
           import io.flutter.plugin.common.MethodChannel
@@ -188,11 +214,100 @@ jobs:
                   super.configureFlutterEngine(flutterEngine)
                   channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
                   channel?.setMethodCallHandler {{ call, result ->
-                      if (call.method == "getInitialFile") {{
-                          result.success(pendingFile)
-                          pendingFile = null
-                      }} else {{
-                          result.notImplemented()
+                      when (call.method) {{
+                          "getInitialFile" -> {{
+                              result.success(pendingFile)
+                              pendingFile = null
+                          }}
+                          "saveToGallery" -> {{
+                              val bytes = call.argument<ByteArray>("bytes")
+                              val filename = call.argument<String>("filename") ?: "DDCAD.png"
+                              val mimeType = call.argument<String>("mimeType") ?: "image/png"
+                              if (bytes == null) {{
+                                  result.error("NO_DATA", "이미지 데이터가 없습니다", null)
+                              }} else {{
+                                  try {{
+                                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+                                          val values = ContentValues().apply {{
+                                              put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                                              put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                                              put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/DDCAD")
+                                              put(MediaStore.Images.Media.IS_PENDING, 1)
+                                          }}
+                                          val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                              ?: throw Exception("MediaStore 생성 실패")
+                                          contentResolver.openOutputStream(uri)?.use {{ it.write(bytes) }}
+                                          values.clear()
+                                          values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                                          contentResolver.update(uri, values, null, null)
+                                      }} else {{
+                                          val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "DDCAD")
+                                          dir.mkdirs()
+                                          File(dir, filename).writeBytes(bytes)
+                                      }}
+                                      result.success("갤러리에 저장되었습니다 (Pictures/DDCAD)")
+                                  }} catch (e: Exception) {{
+                                      result.error("SAVE_ERR", e.message, null)
+                                  }}
+                              }}
+                          }}
+                          "saveToDownloads" -> {{
+                              val bytes = call.argument<ByteArray>("bytes")
+                              val filename = call.argument<String>("filename") ?: "DDCAD.pdf"
+                              val mimeType = call.argument<String>("mimeType") ?: "application/pdf"
+                              if (bytes == null) {{
+                                  result.error("NO_DATA", "PDF 데이터가 없습니다", null)
+                              }} else {{
+                                  try {{
+                                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+                                          val values = ContentValues().apply {{
+                                              put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                                              put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                                              put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DDCAD")
+                                              put(MediaStore.Downloads.IS_PENDING, 1)
+                                          }}
+                                          val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                              ?: throw Exception("Downloads 생성 실패")
+                                          contentResolver.openOutputStream(uri)?.use {{ it.write(bytes) }}
+                                          values.clear()
+                                          values.put(MediaStore.Downloads.IS_PENDING, 0)
+                                          contentResolver.update(uri, values, null, null)
+                                      }} else {{
+                                          val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DDCAD")
+                                          dir.mkdirs()
+                                          File(dir, filename).writeBytes(bytes)
+                                      }}
+                                      result.success("PDF가 저장되었습니다 (Download/DDCAD)")
+                                  }} catch (e: Exception) {{
+                                      result.error("SAVE_ERR", e.message, null)
+                                  }}
+                              }}
+                          }}
+                          "shareFile" -> {{
+                              val bytes = call.argument<ByteArray>("bytes")
+                              val filename = call.argument<String>("filename") ?: "DDCAD.png"
+                              val mimeType = call.argument<String>("mimeType") ?: "image/png"
+                              if (bytes == null) {{
+                                  result.error("NO_DATA", "공유할 데이터가 없습니다", null)
+                              }} else {{
+                                  try {{
+                                      val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                      val outFile = File(cacheDir, safeName)
+                                      outFile.writeBytes(bytes)
+                                      val uri = FileProvider.getUriForFile(this, "${{applicationContext.packageName}}.fileprovider", outFile)
+                                      val shareIntent = Intent(Intent.ACTION_SEND).apply {{
+                                          type = mimeType
+                                          putExtra(Intent.EXTRA_STREAM, uri)
+                                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                      }}
+                                      startActivity(Intent.createChooser(shareIntent, "DDCAD 공유"))
+                                      result.success("공유 창을 열었습니다")
+                                  }} catch (e: Exception) {{
+                                      result.error("SHARE_ERR", e.message, null)
+                                  }}
+                              }}
+                          }}
+                          else -> result.notImplemented()
                       }}
                   }}
               }}
