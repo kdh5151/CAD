@@ -2464,7 +2464,8 @@
               if (e.rotation) ctx.rotate(-e.rotation);
               ctx.font = `${Math.max(5, Math.round(px))}px sans-serif`;
               ctx.fillStyle = col;
-              ctx.textBaseline = "bottom";
+              ctx.textAlign = e.align || "left";
+              ctx.textBaseline = e.baseline || "alphabetic";
               ctx.fillText(e.text, 0, 0);
               ctx.restore();
             }
@@ -3979,8 +3980,8 @@
               c.translate(tPos.x, tPos.y);
               if (e.rotation) c.rotate(-e.rotation);
               c.font = `${Math.max(5, Math.round(px))}px sans-serif`;
-              c.textBaseline = "bottom";
-              c.textAlign = "left";
+              c.textBaseline = e.baseline || "alphabetic";
+              c.textAlign = e.align || "left";
               c.fillText(e.text, 0, 0);
               c.restore();
             }
@@ -5104,8 +5105,9 @@
         const layerMap = new Map();
         const parsedEntities = [];
         const MAX_ENTITIES = 500000;
-        const MAX_PER_INSERT = 6000;
+        const MAX_PER_INSERT = 15000;
         let currentInsertLimit = Infinity;
+        let truncatedInserts = 0;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
         let xclipAppliedCount = 0;
         let xclipClippedEntities = 0;
@@ -5284,14 +5286,41 @@
               localOut.push({ layer: lid, type: "line", x1: pts[k].x, y1: pts[k].y, x2: pts[k + 1].x, y2: pts[k + 1].y });
             }
           } else if (type === "TEXT" || type === "MTEXT" || type === "ATTRIB") {
-            const anchor = e.startPoint || e.insertionPoint || e.position;
             const rawText = e.text ?? e.textString ?? e.value ?? e.string ?? e.contents ?? "";
             const txt = cleanMtext(rawText);
-            if (txt && finitePt(anchor)) {
-              const p = matApply(m, Number(anchor.x), Number(anchor.y));
-              const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 180) * scaleY);
-              const rot = (Number(e.rotation) || 0) + Math.atan2(m.b, m.a);
-              localOut.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot });
+            if (txt) {
+              let align = "left";
+              let baseline = "alphabetic";
+              let anchor = e.startPoint || e.insertionPoint || e.position;
+              const altAnchor = e.endPoint || e.alignmentPoint || e.secondAlignmentPoint;
+              const hasAlt = finitePt(altAnchor) && (Math.abs(Number(altAnchor.x)) > 1e-6 || Math.abs(Number(altAnchor.y)) > 1e-6);
+
+              if (type === "MTEXT") {
+                const ap = Number(e.attachmentPoint || e.attachment || 1);
+                if (ap === 2 || ap === 5 || ap === 8) align = "center";
+                else if (ap === 3 || ap === 6 || ap === 9) align = "right";
+                if (ap >= 1 && ap <= 3) baseline = "top";
+                else if (ap >= 4 && ap <= 6) baseline = "middle";
+                else if (ap >= 7 && ap <= 9) baseline = "bottom";
+              } else {
+                const ha = Number(e.horizontalAlignment ?? e.halign ?? e.hAlignment ?? e.hAlign ?? 0);
+                const va = Number(e.verticalAlignment ?? e.valign ?? e.vAlignment ?? e.vAlign ?? 0);
+                if (ha === 1 || ha === 4) align = "center";
+                else if (ha === 2) align = "right";
+                if (va === 1) baseline = "bottom";
+                else if (va === 2 || ha === 4) baseline = "middle";
+                else if (va === 3) baseline = "top";
+                if ((ha !== 0 || va !== 0) && hasAlt) {
+                  anchor = altAnchor;
+                }
+              }
+
+              if (finitePt(anchor)) {
+                const p = matApply(m, Number(anchor.x), Number(anchor.y));
+                const h = Math.max(1, (Number(e.textHeight ?? e.height ?? e.charHeight) || 180) * scaleY);
+                const rot = (Number(e.rotation) || 0) + Math.atan2(m.b, m.a);
+                localOut.push({ layer: lid, type: "text", x: p.x, y: p.y, text: txt, height: h, rotation: rot, align, baseline });
+              }
             }
           } else if ((type === "INSERT" || type === "DIMENSION") && depth < 8) {
             const insLayer = layerMap.get(lid);
@@ -5331,8 +5360,18 @@
                   if (insClip) xclipAppliedCount++;
                   for (const child of blkEnts) {
                     emitEntity(child, childMat, lid, depth + 1, nextClipStack);
-                    if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
+                    if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) {
+                      truncatedInserts++;
+                      break;
+                    }
                   }
+                  if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
+                }
+              }
+              if (Array.isArray(e.attribs) && e.attribs.length) {
+                for (const attr of e.attribs) {
+                  emitEntity(attr, m, lid, depth + 1, clipStack);
+                  if (parsedEntities.length >= MAX_ENTITIES) break;
                 }
               }
             }
@@ -5382,6 +5421,7 @@
         currentInsertLimit = MAX_ENTITIES;
         const diagLines = [];
         try {
+          diagLines.push(`entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
