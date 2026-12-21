@@ -367,20 +367,25 @@
       position: absolute;
       right: 10px;
       bottom: 10px;
-      width: min(290px, calc(100% - 20px));
+      width: min(300px, calc(100% - 20px));
+      max-height: calc(100% - 24px);
+      flex-direction: column;
+      overflow: hidden;
       background: rgba(23, 31, 44, 0.96);
       backdrop-filter: blur(10px);
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 12px;
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
-      z-index: 15;
+      z-index: 25;
+      touch-action: pan-y;
     }
-    .layer-drawer.open { display: block; }
+    .layer-drawer.open { display: flex; }
     .layer-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-shrink: 0;
       margin-bottom: 10px;
     }
     .layer-head h3 {
@@ -408,6 +413,14 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      flex: 1;
+      min-height: 0;
+      max-height: 55vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+      overscroll-behavior: contain;
+      padding-right: 4px;
     }
     .layer-row {
       display: flex;
@@ -959,6 +972,7 @@
         </button>
         <button id="btnSnap" class="chip-btn active-green" title="스냅">스냅</button>
         <button id="btnCrop" class="chip-btn" title="영역 자르기">자르기</button>
+        <button id="btnTopAllOn" class="chip-btn" style="background:rgba(16,185,129,0.22);border-color:rgba(52,211,153,0.72);color:#6ee7b7;font-weight:700;" title="모든 레이어 켜기">전체 ON</button>
         <button id="btnPdf" class="chip-btn pdf-btn" title="PDF 출력">PDF</button>
         <select id="langSelect" class="lang-select" aria-label="Language">
           <option value="ko">한국어</option>
@@ -3551,6 +3565,20 @@
         renderLayers(true);
         render();
       });
+      const btnTopAllOn = document.getElementById("btnTopAllOn");
+      if (btnTopAllOn) {
+        btnTopAllOn.addEventListener("click", () => {
+          pushHistory();
+          for (let i = 0; i < layers.length; i++) layers[i].visible = true;
+          renderLayers(layerDrawer.classList.contains("open"));
+          render();
+          showToast("모든 레이어를 켰습니다");
+        });
+      }
+      // Prevent touch scrolling inside layerDrawer from bubbling to canvas pan/zoom
+      layerDrawer.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      layerDrawer.addEventListener("pointermove", (ev) => ev.stopPropagation());
+      layerDrawer.addEventListener("wheel", (ev) => ev.stopPropagation(), { passive: true });
       btnAllOff.addEventListener("click", () => {
         pushHistory();
         for (let i = 0; i < layers.length; i++) layers[i].visible = false;
@@ -4437,15 +4465,21 @@
                 const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, clip.rect);
                 if (seg) next.push({ ...item, ...seg });
               } else {
-                const i1 = pointInPolygon(item.x1, item.y1, clip.poly);
-                const i2 = pointInPolygon(item.x2, item.y2, clip.poly);
-                if (i1 && i2) {
-                  next.push(item);
-                } else {
-                  const mx = (item.x1 + item.x2) / 2;
-                  const my = (item.y1 + item.y2) / 2;
-                  if (i1 || i2 || pointInPolygon(mx, my, clip.poly)) {
-                    next.push(item);
+                // Proper Liang-Barsky-style clip against polygon bounding box + inside check
+                let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+                for (let pi = 0; pi < clip.poly.length; pi++) {
+                  const pv = clip.poly[pi];
+                  if (pv.x < pMinX) pMinX = pv.x;
+                  if (pv.x > pMaxX) pMaxX = pv.x;
+                  if (pv.y < pMinY) pMinY = pv.y;
+                  if (pv.y > pMaxY) pMaxY = pv.y;
+                }
+                const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, { minX: pMinX, maxX: pMaxX, minY: pMinY, maxY: pMaxY });
+                if (seg) {
+                  const mx = (seg.x1 + seg.x2) * 0.5;
+                  const my = (seg.y1 + seg.y2) * 0.5;
+                  if (pointInPolygon(seg.x1, seg.y1, clip.poly) || pointInPolygon(seg.x2, seg.y2, clip.poly) || pointInPolygon(mx, my, clip.poly)) {
+                    next.push({ ...item, ...seg });
                   }
                 }
               }
