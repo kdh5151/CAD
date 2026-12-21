@@ -2544,7 +2544,7 @@
           } else if (e.type === "text") {
             if (e.x < minWx - 5000 || e.x > maxWx + 5000 || e.y < minWy - 2000 || e.y > maxWy + 2000) continue;
             const px = Math.abs(e.height * zoom);
-            if (px >= (skipTinyText ? 8.5 : 3.5) && px <= 96) {
+            if (px >= (skipTinyText ? 7.0 : 3.5) && px <= 220) {
               const tx = (e.x - camX) * zoom + halfW;
               const ty = halfH - (e.y - camY) * zoom;
               ctx.save();
@@ -5584,7 +5584,7 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v51 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
+        diagLines.push(`v52 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
