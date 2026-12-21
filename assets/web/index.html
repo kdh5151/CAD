@@ -4348,24 +4348,26 @@
               for (let di = 0; di < dLen; di++) {
                 const dp = dArr[di];
                 if (!dp) continue;
-                const dObj = toGenericObject(dp) || dp;
-                const dHandle = getHandleHexFromObj(dObj) || safeHex(dynGet(dp, "handle")) || safeHex(dynGet(dObj, "handle"));
-                const numItems = Number(dynGet(dp, "numitems")) || 0;
-                const itemsPtr = dynGet(dp, "itemhandles");
-                if (itemsPtr && numItems > 0 && dHandle && typeof libredwg.dwg_ptr_to_object_ref_array === "function") {
+                // Walk handle -> ownerhandle on each DICTIONARY using the proven `parent` field
+                const dParent = dynGet(dp, "parent");
+                if (dParent && typeof dParent === "number") {
+                  let dHandle = getHandleHexFromObj(dParent);
+                  let dOwner = "";
                   try {
-                    const refs = libredwg.dwg_ptr_to_object_ref_array(itemsPtr, numItems);
-                    if (Array.isArray(refs)) {
-                      for (let ri = 0; ri < refs.length; ri++) {
-                        const ch = safeHex(refs[ri]);
-                        if (ch) {
-                          let plist = dictChildToParents.get(ch);
-                          if (!plist) { plist = []; dictChildToParents.set(ch, plist); }
-                          plist.push(dHandle);
-                        }
+                    if (typeof libredwg.dwg_object_object_get_ownerhandle_object === "function") {
+                      const oRef = libredwg.dwg_object_object_get_ownerhandle_object(dParent);
+                      if (oRef) {
+                        const hv = (typeof libredwg.dwg_obj_get_handle_value === "function") ? libredwg.dwg_obj_get_handle_value(oRef) : oRef;
+                        dOwner = safeHex(hv);
                       }
                     }
                   } catch (_) {}
+                  if (dHandle && dOwner && dOwner !== "0") {
+                    let plist = dictChildToParents.get(dHandle);
+                    if (!plist) { plist = []; dictChildToParents.set(dHandle, plist); }
+                    if (!plist.includes(dOwner)) plist.push(dOwner);
+                  }
+                  if (di === 0) trace.push(`dict[0] h=${dHandle} owner=${dOwner}`);
                 }
               }
               trace.push(`dictMap edges=${dictChildToParents.size}`);
@@ -4464,7 +4466,10 @@
                 try {
                   if (typeof libredwg.dwg_object_object_get_ownerhandle_object === "function") {
                     const oRef = libredwg.dwg_object_object_get_ownerhandle_object(parentObj);
-                    if (oRef) pushOwner(oRef);
+                    if (oRef) {
+                      const hv = (typeof libredwg.dwg_obj_get_handle_value === "function") ? libredwg.dwg_obj_get_handle_value(oRef) : oRef;
+                      pushOwner(hv);
+                    }
                   }
                 } catch (_) {}
               }
@@ -4523,7 +4528,7 @@
               }
 
               const expanded = new Set(owners);
-              for (let hop = 0; hop < 3; hop++) {
+              for (let hop = 0; hop < 4; hop++) {
                 const cur = Array.from(expanded);
                 for (const ch of cur) {
                   const plist = dictChildToParents.get(ch);
@@ -4532,13 +4537,16 @@
                   }
                 }
               }
+              // Direct handle-link fallback: in AutoCAD XCLIP, ACAD_FILTER dict handle (0x81) is
+              // frequently stored directly right after INSERT's ownerDictionaryHardId (0x80).
+              // Our primary match above uses the real dictionary chain (dictChildToParents).
               for (const h of expanded) {
                 if (!filters.has(h)) filters.set(h, { poly, source: "raw", isWorld: true });
               }
               if (i < 3) {
                 const p0 = poly[0];
                 const p1 = poly[2] || poly[poly.length - 1];
-                trace.push(`SF[${i}] pts=${poly.length} [(${p0.x.toFixed(0)},${p0.y.toFixed(0)})..(${p1.x.toFixed(0)},${p1.y.toFixed(0)})] owners=[${owners.join("->")}]`);
+                trace.push(`SF[${i}] pts=${poly.length} [(${p0.x.toFixed(0)},${p0.y.toFixed(0)})..(${p1.x.toFixed(0)},${p1.y.toFixed(0)})] owners=[${Array.from(expanded).join("->")}]`);
               }
             }
           }
