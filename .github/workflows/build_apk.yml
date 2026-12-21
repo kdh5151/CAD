@@ -169,16 +169,16 @@ jobs:
           manifest = open(manifest_path, "r", encoding="utf-8").read()
           if "androidx.core.content.FileProvider" not in manifest:
               provider_xml = """
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-"""
+              <provider
+                  android:name="androidx.core.content.FileProvider"
+                  android:authorities="${applicationId}.fileprovider"
+                  android:exported="false"
+                  android:grantUriPermissions="true">
+                  <meta-data
+                      android:name="android.support.FILE_PROVIDER_PATHS"
+                      android:resource="@xml/file_paths" />
+              </provider>
+              """
               manifest = manifest.replace("</application>", provider_xml + "    </application>", 1)
               open(manifest_path, "w", encoding="utf-8").write(manifest)
               print("Added FileProvider to AndroidManifest.xml")
