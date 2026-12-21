@@ -4791,21 +4791,36 @@
                 const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, clip.rect);
                 if (seg) next.push({ ...item, ...seg });
               } else {
-                // Proper Liang-Barsky-style clip against polygon bounding box + inside check
-                let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
-                for (let pi = 0; pi < clip.poly.length; pi++) {
-                  const pv = clip.poly[pi];
-                  if (pv.x < pMinX) pMinX = pv.x;
-                  if (pv.x > pMaxX) pMaxX = pv.x;
-                  if (pv.y < pMinY) pMinY = pv.y;
-                  if (pv.y > pMaxY) pMaxY = pv.y;
+                // Exact segment-vs-polygon clipping: split at every edge crossing & keep only inside sub-segments
+                const poly = clip.poly;
+                const x1 = item.x1, y1 = item.y1, x2 = item.x2, y2 = item.y2;
+                const dx = x2 - x1, dy = y2 - y1;
+                const ts = [0, 1];
+                const pn = poly.length;
+                for (let pi = 0; pi < pn; pi++) {
+                  const a = poly[pi], b = poly[(pi + 1) % pn];
+                  const ex = b.x - a.x, ey = b.y - a.y;
+                  const denom = dx * ey - dy * ex;
+                  if (Math.abs(denom) < 1e-9) continue;
+                  const t = ((a.x - x1) * ey - (a.y - y1) * ex) / denom;
+                  const u = ((a.x - x1) * dy - (a.y - y1) * dx) / denom;
+                  if (t > 1e-6 && t < 1 - 1e-6 && u >= -1e-6 && u <= 1 + 1e-6) {
+                    ts.push(t);
+                  }
                 }
-                const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, { minX: pMinX, maxX: pMaxX, minY: pMinY, maxY: pMaxY });
-                if (seg) {
-                  const mx = (seg.x1 + seg.x2) * 0.5;
-                  const my = (seg.y1 + seg.y2) * 0.5;
-                  if (pointInPolygon(seg.x1, seg.y1, clip.poly) || pointInPolygon(seg.x2, seg.y2, clip.poly) || pointInPolygon(mx, my, clip.poly)) {
-                    next.push({ ...item, ...seg });
+                ts.sort((a, b) => a - b);
+                for (let ti = 0; ti + 1 < ts.length; ti++) {
+                  const t0 = ts[ti], t1 = ts[ti + 1];
+                  if (t1 - t0 < 1e-6) continue;
+                  const tm = (t0 + t1) * 0.5;
+                  if (pointInPolygon(x1 + tm * dx, y1 + tm * dy, poly)) {
+                    next.push({
+                      ...item,
+                      x1: x1 + t0 * dx,
+                      y1: y1 + t0 * dy,
+                      x2: x1 + t1 * dx,
+                      y2: y1 + t1 * dy
+                    });
                   }
                 }
               }
@@ -5201,7 +5216,7 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 2000000;
+        const MAX_ENTITIES = 2400000;
         const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
         let truncatedInserts = 0;
@@ -5512,7 +5527,7 @@
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
         // Pass 2: expand INSERT / DIMENSION blocks in original draw order with balanced per-block cap
-        const effPerInsert = deferredBlocks.length > 2000 ? 4500 : MAX_PER_INSERT;
+        const effPerInsert = deferredBlocks.length > 2000 ? 7500 : MAX_PER_INSERT;
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
           currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + effPerInsert);
