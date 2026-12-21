@@ -1949,12 +1949,14 @@
         }
         const tolWorld = 24 / zoom;
         const tolSq = tolWorld * tolWorld;
+        const midTolSq = (tolWorld * 0.85) * (tolWorld * 0.85);
+        const nearTolSq = (tolWorld * 0.78) * (tolWorld * 0.78);
         const cMinX = viewCropRect ? Math.max(wx - tolWorld, viewCropRect.minX - tolWorld) : wx - tolWorld;
         const cMaxX = viewCropRect ? Math.min(wx + tolWorld, viewCropRect.maxX + tolWorld) : wx + tolWorld;
         const cMinY = viewCropRect ? Math.max(wy - tolWorld, viewCropRect.minY - tolWorld) : wy - tolWorld;
         const cMaxY = viewCropRect ? Math.min(wy + tolWorld, viewCropRect.maxY + tolWorld) : wy + tolWorld;
 
-        // Build O(1) layer visibility map once per snap call (never layers.find in loop)
+        // O(1) layer visibility map
         const layerVis = new Map();
         for (let i = 0; i < layers.length; i++) {
           const l = layers[i];
@@ -1962,15 +1964,39 @@
         }
 
         let bestX = 0, bestY = 0, bestFound = false, bestD2 = tolSq;
-        const checkPt = (px, py) => {
+        let midX = 0, midY = 0, midFound = false, midD2 = midTolSq;
+        let nearX = 0, nearY = 0, nearFound = false, nearD2 = nearTolSq;
+
+        const checkEnd = (px, py) => {
           if (px < cMinX || px > cMaxX || py < cMinY || py > cMaxY) return;
           const dx = px - wx, dy = py - wy;
           const d2 = dx * dx + dy * dy;
           if (d2 <= bestD2) {
-            bestD2 = d2;
-            bestX = px;
-            bestY = py;
-            bestFound = true;
+            bestD2 = d2; bestX = px; bestY = py; bestFound = true;
+          }
+        };
+        const checkMid = (px, py) => {
+          if (px < cMinX || px > cMaxX || py < cMinY || py > cMaxY) return;
+          const dx = px - wx, dy = py - wy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= midD2) {
+            midD2 = d2; midX = px; midY = py; midFound = true;
+          }
+        };
+        const checkSeg = (x1, y1, x2, y2) => {
+          // Fast bbox reject before projection
+          if ((x1 < cMinX && x2 < cMinX) || (x1 > cMaxX && x2 > cMaxX) ||
+              (y1 < cMinY && y2 < cMinY) || (y1 > cMaxY && y2 > cMaxY)) return;
+          const dx = x2 - x1, dy = y2 - y1;
+          const len2 = dx * dx + dy * dy;
+          if (len2 < 1e-8) return;
+          let t = ((wx - x1) * dx + (wy - y1) * dy) / len2;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          const px = x1 + t * dx, py = y1 + t * dy;
+          const ex = px - wx, ey = py - wy;
+          const d2 = ex * ex + ey * ey;
+          if (d2 <= nearD2) {
+            nearD2 = d2; nearX = px; nearY = py; nearFound = true;
           }
         };
 
@@ -1980,61 +2006,81 @@
           if (!layerVis.get(e.layer)) continue;
           const t = e.type;
           if (t === "line") {
-            checkPt(e.x1, e.y1);
-            checkPt(e.x2, e.y2);
+            checkEnd(e.x1, e.y1);
+            checkEnd(e.x2, e.y2);
+            checkMid((e.x1 + e.x2) * 0.5, (e.y1 + e.y2) * 0.5);
+            checkSeg(e.x1, e.y1, e.x2, e.y2);
           } else if (t === "rect") {
             const x0 = e.x, y0 = e.y, x1 = e.x + e.w, y1 = e.y + e.h;
             const mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
-            checkPt(x0, y0); checkPt(x1, y0); checkPt(x1, y1); checkPt(x0, y1);
-            checkPt(mx, y0); checkPt(mx, y1); checkPt(x0, my); checkPt(x1, my);
+            checkEnd(x0, y0); checkEnd(x1, y0); checkEnd(x1, y1); checkEnd(x0, y1);
+            checkMid(mx, y0); checkMid(mx, y1); checkMid(x0, my); checkMid(x1, my);
+            checkSeg(x0, y0, x1, y0); checkSeg(x1, y0, x1, y1);
+            checkSeg(x1, y1, x0, y1); checkSeg(x0, y1, x0, y0);
           } else if (t === "circle") {
             const cx = e.cx, cy = e.cy, r = e.r;
-            checkPt(cx, cy);
-            checkPt(cx + r, cy); checkPt(cx - r, cy);
-            checkPt(cx, cy + r); checkPt(cx, cy - r);
+            if (cx + r < cMinX || cx - r > cMaxX || cy + r < cMinY || cy - r > cMaxY) continue;
+            checkEnd(cx, cy);
+            checkEnd(cx + r, cy); checkEnd(cx - r, cy);
+            checkEnd(cx, cy + r); checkEnd(cx, cy - r);
+            // Nearest point on circle perimeter
+            const dcx = wx - cx, dcy = wy - cy;
+            const dc = Math.hypot(dcx, dcy);
+            if (dc > 1e-6) {
+              const px = cx + (dcx / dc) * r, py = cy + (dcy / dc) * r;
+              const d2 = (px - wx) * (px - wx) + (py - wy) * (py - wy);
+              if (d2 <= nearD2) { nearD2 = d2; nearX = px; nearY = py; nearFound = true; }
+            }
           } else if (t === "arc") {
             const cx = e.cx, cy = e.cy, r = e.r;
+            if (cx + r < cMinX || cx - r > cMaxX || cy + r < cMinY || cy - r > cMaxY) continue;
             const a1 = (e.startDeg * Math.PI) / 180;
             const a2 = (e.endDeg * Math.PI) / 180;
-            checkPt(cx, cy);
-            checkPt(cx + Math.cos(a1) * r, cy + Math.sin(a1) * r);
-            checkPt(cx + Math.cos(a2) * r, cy + Math.sin(a2) * r);
+            checkEnd(cx, cy);
+            checkEnd(cx + Math.cos(a1) * r, cy + Math.sin(a1) * r);
+            checkEnd(cx + Math.cos(a2) * r, cy + Math.sin(a2) * r);
           }
         }
 
         // Check 0/90/180/270-degree ortho tracking relative to refPt
         const anchor = refPt || getTrackRefPoint();
-        let orthoAxis = null, orthoDeg = 0;
-        if (anchor) {
-          const tx = bestFound ? bestX : wx;
-          const ty = bestFound ? bestY : wy;
-          const dx = tx - anchor.x;
-          const dy = ty - anchor.y;
+        const calcOrtho = (tx, ty, sinTol) => {
+          if (!anchor) return null;
+          const dx = tx - anchor.x, dy = ty - anchor.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 8 / zoom) {
-            const sinTol = bestFound ? 0.035 : 0.122; // ~2 deg when endpoint locked, ~7 deg in free space
-            const absDx = Math.abs(dx), absDy = Math.abs(dy);
-            if (absDy / dist < sinTol && absDy <= absDx) {
-              orthoAxis = "H";
-              orthoDeg = dx >= 0 ? 0 : 180;
-            } else if (absDx / dist < sinTol && absDx < absDy) {
-              orthoAxis = "V";
-              orthoDeg = dy >= 0 ? 90 : 270;
-            }
+          if (dist <= 8 / zoom) return null;
+          const absDx = Math.abs(dx), absDy = Math.abs(dy);
+          if (absDy / dist < sinTol && absDy <= absDx) {
+            return { axis: "H", deg: dx >= 0 ? 0 : 180 };
           }
-        }
+          if (absDx / dist < sinTol && absDx < absDy) {
+            return { axis: "V", deg: dy >= 0 ? 90 : 270 };
+          }
+          return null;
+        };
 
+        // Priority: end > mid > nearest (on straight line) > ortho > free
         if (bestFound) {
-          if (orthoAxis && anchor) {
-            return { x: bestX, y: bestY, kind: "end", orthoAxis, orthoDeg, orthoRef: anchor };
-          }
+          const o = calcOrtho(bestX, bestY, 0.035);
+          if (o) return { x: bestX, y: bestY, kind: "end", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
           return { x: bestX, y: bestY, kind: "end" };
         }
+        if (midFound) {
+          const o = calcOrtho(midX, midY, 0.045);
+          if (o) return { x: midX, y: midY, kind: "mid", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
+          return { x: midX, y: midY, kind: "mid" };
+        }
+        if (nearFound) {
+          const o = calcOrtho(nearX, nearY, 0.06);
+          if (o) return { x: nearX, y: nearY, kind: "near", orthoAxis: o.axis, orthoDeg: o.deg, orthoRef: anchor };
+          return { x: nearX, y: nearY, kind: "near" };
+        }
 
-        if (orthoAxis && anchor) {
-          const ox = orthoAxis === "V" ? anchor.x : Math.round(wx * 10) / 10;
-          const oy = orthoAxis === "H" ? anchor.y : Math.round(wy * 10) / 10;
-          return { x: ox, y: oy, kind: "ortho", orthoAxis, orthoDeg, orthoRef: anchor };
+        const oFree = calcOrtho(wx, wy, 0.122);
+        if (oFree && anchor) {
+          const ox = oFree.axis === "V" ? anchor.x : Math.round(wx * 10) / 10;
+          const oy = oFree.axis === "H" ? anchor.y : Math.round(wy * 10) / 10;
+          return { x: ox, y: oy, kind: "ortho", orthoAxis: oFree.axis, orthoDeg: oFree.deg, orthoRef: anchor };
         }
 
         // Smooth free tracking when not locked onto an endpoint/center or ortho ray
@@ -2633,7 +2679,9 @@
         const tLoc = i18n[lang];
         const snapTxt = activeSnap && activeSnap.kind === "end"
           ? (activeSnap.orthoAxis ? `${tLoc.snapEndLbl}·${activeSnap.orthoDeg}° ` : `${tLoc.snapEndLbl} · `)
-          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : "");
+          : (activeSnap && activeSnap.kind === "mid" ? (activeSnap.orthoAxis ? `중간·${activeSnap.orthoDeg}° ` : "중간 · ")
+          : (activeSnap && activeSnap.kind === "near" ? (activeSnap.orthoAxis ? `선·${activeSnap.orthoDeg}° ` : "선 · ")
+          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : "")));
         ctx.fillStyle = "rgba(15, 20, 28, 0.92)";
         ctx.fillRect(lx - 52, ly + r - 21, 104, 19);
         ctx.fillStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "#e8eef7";
@@ -2854,6 +2902,32 @@
             ctx.stroke();
             ctx.strokeStyle = "#38bdf8";
             ctx.lineWidth = 2.8;
+            ctx.stroke();
+          } else if (activeSnap.kind === "mid") {
+            ctx.beginPath();
+            ctx.moveTo(sp.x, sp.y - 12);
+            ctx.lineTo(sp.x + 12, sp.y + 10);
+            ctx.lineTo(sp.x - 12, sp.y + 10);
+            ctx.closePath();
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+            ctx.lineWidth = 5.2;
+            ctx.stroke();
+            ctx.strokeStyle = "#f59e0b";
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+          } else if (activeSnap.kind === "near") {
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, 10, 0, Math.PI * 2);
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+            ctx.lineWidth = 5;
+            ctx.stroke();
+            ctx.strokeStyle = "#e879f9";
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sp.x - 7, sp.y - 7); ctx.lineTo(sp.x + 7, sp.y + 7);
+            ctx.moveTo(sp.x + 7, sp.y - 7); ctx.lineTo(sp.x - 7, sp.y + 7);
+            ctx.lineWidth = 2;
             ctx.stroke();
           } else if (activeSnap.kind === "grid") {
             ctx.fillStyle = "rgba(56, 189, 248, 0.85)";
@@ -4602,8 +4676,8 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 350000;
-        const MAX_PER_INSERT = 6000;
+        const MAX_ENTITIES = 450000;
+        const MAX_PER_INSERT = 10000;
         let currentInsertLimit = Infinity;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
         let xclipAppliedCount = 0;
