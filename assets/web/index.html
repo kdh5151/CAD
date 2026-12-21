@@ -1793,13 +1793,16 @@
       function updateCropButton() {
         if (!btnCrop) return;
         if (viewCropMode) {
-          btnCrop.textContent = "취소";
+          const _cl = ({ ko: "취소", en: "Cancel", ja: "取消", zh: "取消", vi: "Hủy", ru: "Отмена", es: "Cancelar" })[lang] || "Cancel";
+          btnCrop.textContent = _cl;
           btnCrop.classList.add("active-crop");
         } else if (viewCropRect) {
-          btnCrop.textContent = "자르기 해제";
+          const _cr = ({ ko: "자르기 해제", en: "Clear Crop", ja: "切抜解除", zh: "取消裁剪", vi: "Bỏ cắt", ru: "Сброс", es: "Quitar" })[lang] || "Clear Crop";
+          btnCrop.textContent = _cr;
           btnCrop.classList.add("active-crop");
         } else {
-          btnCrop.textContent = "자르기";
+          const _cb = ({ ko: "자르기", en: "Crop", ja: "切抜", zh: "裁剪", vi: "Cắt", ru: "Обрез.", es: "Recorte" })[lang] || "Crop";
+          btnCrop.textContent = _cb;
           btnCrop.classList.remove("active-crop");
         }
       }
@@ -3277,7 +3280,15 @@
         const t = i18n[lang];
         if (mode === "pan") statusBanner.textContent = t.statusPan;
         else if (mode === "layoff") statusBanner.textContent = t.statusLayOff;
-        else if (mode === "layiso") statusBanner.textContent = "레이어 분리: 남기고 싶은 선을 하나 탭하세요";
+        else if (mode === "layiso") statusBanner.textContent = ({
+          ko: "레이어 분리: 남기고 싶은 선을 하나 탭하세요",
+          en: "Isolate: Tap a line to keep only its layer",
+          ja: "画層分離: 残したい線をタップしてください",
+          zh: "图层隔离：点击一条线以仅保留该图层",
+          vi: "Cô lập: Chạm vào một đường để giữ lại lớp đó",
+          ru: "Изоляция: нажмите на линию для её слоя",
+          es: "Aislar: toca una línea para conservar su capa"
+        })[lang] || "Isolate: Tap a line to keep only its layer";
         else if (mode === "area") statusBanner.textContent = pendingAreaPts.length ? t.statusArea2(pendingAreaPts.length) : t.statusArea1;
         else if (mode === "angle") statusBanner.textContent = pendingAnglePts.length === 0 ? t.statusAngle1 : (pendingAnglePts.length === 1 ? t.statusAngle2 : t.statusAngle3);
         else statusBanner.textContent = pendingStart ? t.statusMeasure2 : t.statusMeasure1;
@@ -3538,7 +3549,24 @@
         lblLayers.textContent = t.layers;
         lblFit.textContent = t.fit;
         lblLayersTitle.textContent = t.layersTitle;
-        btnAllOn.textContent = lang === "ko" ? "전체 ON" : t.allOn;
+        const _uiExt = {
+          ko: { crop: "자르기", cropCancel: "취소", cropClear: "자르기 해제", topAllOn: "전체 ON", areaAngle: "면적·각도 ▾", layIso: "레이어 분리", isoHint: "레이어 분리: 남기고 싶은 선을 하나 탭하세요", cropCleared: "영역 자르기를 해제했습니다.", cropApplied: "선택한 영역만 표시합니다. '자르기 해제'로 복원" },
+          en: { crop: "Crop", cropCancel: "Cancel", cropClear: "Clear Crop", topAllOn: "All ON", areaAngle: "Area·Angle ▾", layIso: "Isolate", isoHint: "Isolate: Tap a line to keep only its layer", cropCleared: "Crop cleared.", cropApplied: "Showing cropped area only." },
+          ja: { crop: "切抜", cropCancel: "取消", cropClear: "切抜解除", topAllOn: "全ON", areaAngle: "面積·角度 ▾", layIso: "画層分離", isoHint: "画層分離: 残したい線をタップしてください", cropCleared: "切抜を解除しました。", cropApplied: "選択範囲のみ表示中" },
+          zh: { crop: "裁剪", cropCancel: "取消", cropClear: "取消裁剪", topAllOn: "全部开启", areaAngle: "面积·角度 ▾", layIso: "图层隔离", isoHint: "图层隔离：点击一条线以仅保留该图层", cropCleared: "已取消裁剪。", cropApplied: "仅显示选定区域。" },
+          vi: { crop: "Cắt", cropCancel: "Hủy", cropClear: "Bỏ cắt", topAllOn: "Bật hết", areaAngle: "DT·Góc ▾", layIso: "Cô lập", isoHint: "Cô lập: Chạm vào một đường để giữ lại lớp đó", cropCleared: "Đã bỏ cắt vùng.", cropApplied: "Chỉ hiển thị vùng đã chọn." },
+          ru: { crop: "Обрез.", cropCancel: "Отмена", cropClear: "Сброс", topAllOn: "Все ВКЛ", areaAngle: "Площ·Угол ▾", layIso: "Изолир.", isoHint: "Изоляция: нажмите на линию для её слоя", cropCleared: "Обрезка сброшена.", cropApplied: "Показана выбранная область." },
+          es: { crop: "Recorte", cropCancel: "Cancelar", cropClear: "Quitar", topAllOn: "Todo ON", areaAngle: "Área·Áng ▾", layIso: "Aislar", isoHint: "Aislar: toca una línea para conservar su capa", cropCleared: "Recorte quitado.", cropApplied: "Mostrando solo el área elegida." }
+        };
+        const _ue = _uiExt[lang] || _uiExt.en;
+        btnAllOn.textContent = _ue.topAllOn;
+        const _btnTopAllOn = document.getElementById("btnTopAllOn");
+        if (_btnTopAllOn) _btnTopAllOn.textContent = _ue.topAllOn;
+        const _lblLayIso = document.getElementById("lblLayIso");
+        if (_lblLayIso) _lblLayIso.textContent = _ue.layIso;
+        const _lblAreaEl = document.getElementById("lblArea");
+        if (_lblAreaEl) _lblAreaEl.textContent = mode === "angle" ? `${t.angle} ▾` : (mode === "area" ? `${t.area} ▾` : _ue.areaAngle);
+        if (typeof updateCropButton === "function") updateCropButton();
         btnAllOff.textContent = lang === "ko" ? "전체 OFF" : t.allOff;
         try { syncAreaAngleTabs(); } catch (_) {}
         btnClearMeasures.textContent = t.clear;
@@ -3596,7 +3624,7 @@
         if (viewCropRect) {
           viewCropRect = null;
           updateCropButton();
-          showToast("영역 자르기를 해제했습니다.");
+          showToast(({ ko: "영역 자르기를 해제했습니다.", en: "Crop cleared.", ja: "切抜を解除しました。", zh: "已取消裁剪。", vi: "Đã bỏ cắt vùng.", ru: "Обрезка сброшена.", es: "Recorte quitado." })[lang] || "Crop cleared.");
           render();
           return;
         }
@@ -3616,7 +3644,7 @@
       function syncAreaAngleTabs() {
         const t = i18n[lang];
         if (lblArea) {
-          lblArea.textContent = mode === "angle" ? `${t.angle} ▾` : (mode === "area" ? `${t.area} ▾` : "면적·각도 ▾");
+          lblArea.textContent = mode === "angle" ? `${t.angle} ▾` : (mode === "area" ? `${t.area} ▾` : (({ ko: "면적·각도 ▾", en: "Area·Angle ▾", ja: "面積·角度 ▾", zh: "面积·角度 ▾", vi: "DT·Góc ▾", ru: "Площ·Угол ▾", es: "Área·Áng ▾" })[lang] || "Area·Angle ▾"));
         }
         if (btnArea) {
           btnArea.classList.toggle("active-area", mode === "area");
@@ -5244,7 +5272,8 @@
           const id = (name || "0").toString().trim() || "0";
           if (!layerMap.has(id)) {
             const absAci = Math.abs(Number(aci) || 7);
-            layerMap.set(id, { id, name: id, color: aciToHex(absAci), visible: !!isVisible });
+            const hideDefp = id.toLowerCase().includes("defpoints");
+            layerMap.set(id, { id, name: id, color: aciToHex(absAci), visible: hideDefp ? false : !!isVisible });
           }
           return id;
         }
@@ -5262,7 +5291,7 @@
               rec.isFrozen === true ||
               (rawColor < 0) ||
               (typeof rec.flag === "number" && (rec.flag & 1) !== 0) ||
-              String(rec.name).trim().toLowerCase() === "defpoints";
+              String(rec.name).trim().toLowerCase().includes("defpoints");
             ensureLayer(rec.name, rawColor, !isOff);
           }
         }
@@ -5552,7 +5581,10 @@
         currentInsertLimit = MAX_ENTITIES;
         const diagLines = [];
         try {
-          diagLines.push(`entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
+          for (const [k, v] of layerMap.entries()) {
+          if (k.toLowerCase().includes("defpoints")) v.visible = false;
+        }
+        diagLines.push(`v51 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
@@ -5911,7 +5943,7 @@ ${msg}`);
               maxY: Math.max(cropDragStart.y, cropDragCurr.y),
             };
             viewCropMode = false;
-            showToast("선택한 영역만 표시합니다. '자르기 해제'로 복원");
+            showToast(({ ko: "선택한 영역만 표시합니다. '자르기 해제'로 복원", en: "Showing cropped area only.", ja: "選択範囲のみ表示中", zh: "仅显示选定区域。", vi: "Chỉ hiển thị vùng đã chọn.", ru: "Показана выбранная область.", es: "Mostrando solo el área elegida." })[lang] || "Showing cropped area only.");
           }
           cropDragStart = null;
           cropDragCurr = null;
