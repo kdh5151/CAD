@@ -4212,15 +4212,44 @@
               }
             } else if (item.type === "circle" || item.type === "arc") {
               const ok = clip.rect
-                ? (item.cx >= clip.rect.minX - item.r && item.cx <= clip.rect.maxX + item.r &&
-                   item.cy >= clip.rect.minY - item.r && item.cy <= clip.rect.maxY + item.r)
+                ? (item.cx >= clip.rect.minX && item.cx <= clip.rect.maxX &&
+                   item.cy >= clip.rect.minY && item.cy <= clip.rect.maxY)
                 : pointInPolygon(item.cx, item.cy, clip.poly);
               if (ok) next.push(item);
+            } else if (item.type === "rect") {
+              const r = clip.rect;
+              if (r) {
+                const ix0 = Math.max(item.x, r.minX);
+                const iy0 = Math.max(item.y, r.minY);
+                const ix1 = Math.min(item.x + item.w, r.maxX);
+                const iy1 = Math.min(item.y + item.h, r.maxY);
+                if (ix1 > ix0 && iy1 > iy0) {
+                  next.push({ ...item, x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0 });
+                }
+              } else {
+                const mx = item.x + item.w * 0.5, my = item.y + item.h * 0.5;
+                if (pointInPolygon(mx, my, clip.poly)) next.push(item);
+              }
+            } else if (item.type === "dim") {
+              if (clip.rect) {
+                const seg = clipLineToRect(item.x1, item.y1, item.x2, item.y2, clip.rect);
+                if (seg) next.push({ ...item, ...seg });
+              } else {
+                const mx = (item.x1 + item.x2) * 0.5, my = (item.y1 + item.y2) * 0.5;
+                if (pointInPolygon(mx, my, clip.poly)) next.push(item);
+              }
             } else if (item.type === "text") {
               const ok = clip.rect
                 ? (item.x >= clip.rect.minX && item.x <= clip.rect.maxX &&
                    item.y >= clip.rect.minY && item.y <= clip.rect.maxY)
                 : pointInPolygon(item.x, item.y, clip.poly);
+              if (ok) next.push(item);
+            } else if (item.type === "solid" && Array.isArray(item.pts) && item.pts.length) {
+              const mx = item.pts.reduce((s, p) => s + p.x, 0) / item.pts.length;
+              const my = item.pts.reduce((s, p) => s + p.y, 0) / item.pts.length;
+              const ok = clip.rect
+                ? (mx >= clip.rect.minX && mx <= clip.rect.maxX && my >= clip.rect.minY && my <= clip.rect.maxY)
+                : pointInPolygon(mx, my, clip.poly);
               if (ok) next.push(item);
             } else {
               next.push(item);
