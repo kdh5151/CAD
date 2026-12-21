@@ -1739,6 +1739,9 @@
       let mode = "pan"; // pan | measure | layoff
       let snapOn = true;
       let isMeasureHolding = false;
+      let isLayerPickHolding = false;
+      let layerPickPos = null;
+      let layerPickTargetId = null;
       let loupeScreenPos = null; // actual finger/pointer screen pos
       let loupeTargetWorld = null; // snapped world pos shown in loupe
       let hoveredLayerId = null;
@@ -2235,6 +2238,14 @@
             if (Math.abs(d - r) <= tolW) return e;
           } else if (t === "dim") {
             if (segHit(e.x1, e.y1, e.x2, e.y2)) return e;
+          } else if (t === "text") {
+            const tx = e.x, ty = e.y;
+            const txtStr = String(e.text || "");
+            const hWorld = Math.max(tolW * 1.4, Number(e.height) || (12 / zoom));
+            const wWorld = Math.max(tolW * 2.0, txtStr.length * hWorld * 0.65);
+            if (wx >= tx - wWorld * 0.5 && wx <= tx + wWorld && wy >= ty - hWorld * 0.5 && wy <= ty + hWorld * 1.2) {
+              return e;
+            }
           }
         }
         return null;
@@ -2337,7 +2348,7 @@
         const halfH = h / 2;
         const lw = zoom < 0.05 ? 0.75 : 1.0;
         const hoverLw = 2.2;
-        const minSegPx2 = entities.length > 5000 ? 0.45 : 0.0;
+        const minSegPx2 = entities.length > 100000 ? (zoom < 0.02 ? 2.2 : 1.0) : (entities.length > 5000 ? 0.45 : 0.0);
 
         const layerById = new Map();
         for (const l of layers) layerById.set(l.id, l);
@@ -2910,6 +2921,16 @@
         ctx.restore();
       }
 
+      let __rafPending = false;
+      function scheduleRender() {
+        if (__rafPending) return;
+        __rafPending = true;
+        requestAnimationFrame(() => {
+          __rafPending = false;
+          render();
+        });
+      }
+
       function render() {
         const { w, h } = getCanvasSize();
         ctx.clearRect(0, 0, w, h);
@@ -3045,6 +3066,39 @@
           ctx.lineWidth = 2;
           ctx.setLineDash([6, 4]);
           ctx.strokeRect(s1.x, s1.y, rw, rh);
+          ctx.restore();
+        }
+
+        if (isLayerPickHolding && layerPickPos && (mode === "layiso" || mode === "layoff")) {
+          const tLayer = layerPickTargetId ? layers.find(l => l.id === layerPickTargetId) : null;
+          const labelTxt = tLayer
+            ? (mode === "layiso" ? `분리: ${getLayerDisplayName(tLayer)}` : `끄기: ${getLayerDisplayName(tLayer)}`)
+            : "선·글자 위로 드래그하세요";
+          const px = layerPickPos.x;
+          const py = Math.max(36, layerPickPos.y - 68);
+          ctx.save();
+          // Target ring under fingertip
+          ctx.beginPath();
+          ctx.arc(layerPickPos.x, layerPickPos.y, 16, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(0,0,0,0.65)";
+          ctx.lineWidth = 5;
+          ctx.stroke();
+          ctx.strokeStyle = mode === "layiso" ? "#34d399" : "#f87171";
+          ctx.lineWidth = 2.8;
+          ctx.stroke();
+          // Pill badge above finger
+          ctx.font = "700 12px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+          const tw = Math.min(w - 24, ctx.measureText(labelTxt).width + 24);
+          const bx = Math.max(12, Math.min(w - tw - 12, px - tw / 2));
+          ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
+          ctx.fillRect(bx, py - 15, tw, 30);
+          ctx.strokeStyle = mode === "layiso" ? "#34d399" : "#f87171";
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(bx, py - 15, tw, 30);
+          ctx.fillStyle = mode === "layiso" ? "#6ee7b7" : "#fca5a5";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(labelTxt, bx + tw / 2, py);
           ctx.restore();
         }
 
@@ -4875,8 +4929,8 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 450000;
-        const MAX_PER_INSERT = 10000;
+        const MAX_ENTITIES = 220000;
+        const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
         let xclipAppliedCount = 0;
@@ -5382,6 +5436,9 @@ ${msg}`);
         if (activePointers.size === 2) {
           isPanning = false;
           isMeasureHolding = false;
+          isLayerPickHolding = false;
+          layerPickPos = null;
+          layerPickTargetId = null;
           loupeScreenPos = null;
           loupeTargetWorld = null;
           cropDragStart = null;
@@ -5409,53 +5466,13 @@ ${msg}`);
           return;
         }
 
-        if (mode === "layiso") {
+        if (mode === "layiso" || mode === "layoff") {
           const hit = hitTestEntity(pos.x, pos.y);
-          if (hit) {
-            const targetLayer = layers.find(l => l.id === hit.layer);
-            if (targetLayer) {
-              pushHistory();
-              for (let i = 0; i < layers.length; i++) {
-                layers[i].visible = (layers[i].id === targetLayer.id);
-              }
-              hoveredLayerId = null;
-              renderLayers();
-              render();
-              const lname = getLayerDisplayName(targetLayer);
-              showToast(`"${lname}" 레이어만 표시합니다`, () => {
-                if (historyPast.length > 0) {
-                  restoreSnapshot(historyPast.pop());
-                  updateUndoButtons();
-                } else {
-                  for (let i = 0; i < layers.length; i++) layers[i].visible = true;
-                  renderLayers();
-                  render();
-                }
-              });
-            }
-          }
-          return;
-        }
-
-        if (mode === "layoff") {
-          const hit = hitTestEntity(pos.x, pos.y);
-          if (hit) {
-            const targetLayer = layers.find(l => l.id === hit.layer);
-            if (targetLayer && targetLayer.visible) {
-              pushHistory();
-              targetLayer.visible = false;
-              lastHiddenLayerId = targetLayer.id;
-              hoveredLayerId = null;
-              renderLayers();
-              render();
-              const lname = getLayerDisplayName(targetLayer);
-              showToast(i18n[lang].toastLayerHidden(lname), () => {
-                targetLayer.visible = true;
-                renderLayers();
-                render();
-              });
-            }
-          }
+          isLayerPickHolding = true;
+          layerPickPos = pos;
+          layerPickTargetId = hit ? hit.layer : null;
+          hoveredLayerId = layerPickTargetId;
+          scheduleRender();
           return;
         }
 
@@ -5504,12 +5521,21 @@ ${msg}`);
         hudY.textContent = Math.round(snapped.y);
 
         if (mode === "layoff" || mode === "layiso") {
+          if (isLayerPickHolding) {
+            layerPickPos = pos;
+            const hit = hitTestEntity(pos.x, pos.y);
+            const nextHover = hit ? hit.layer : null;
+            layerPickTargetId = nextHover;
+            hoveredLayerId = nextHover;
+            scheduleRender();
+            return;
+          }
           if (ev.pointerType === "touch") return;
           const hit = hitTestEntity(pos.x, pos.y);
           const nextHover = hit ? hit.layer : null;
           if (nextHover !== hoveredLayerId) {
             hoveredLayerId = nextHover;
-            render();
+            scheduleRender();
           }
           return;
         }
@@ -5523,7 +5549,7 @@ ${msg}`);
           camX = panStartCam.x - (pos.x - panStartScreen.x) / zoom;
           camY = panStartCam.y + (pos.y - panStartScreen.y) / zoom;
         }
-        render();
+        scheduleRender();
       });
 
       function endPointer(ev) {
@@ -5546,6 +5572,52 @@ ${msg}`);
           cropDragCurr = null;
           updateCropButton();
           render();
+          return;
+        }
+        if (isLayerPickHolding) {
+          const pickedId = layerPickTargetId;
+          isLayerPickHolding = false;
+          layerPickPos = null;
+          layerPickTargetId = null;
+          hoveredLayerId = null;
+          if (pickedId) {
+            const targetLayer = layers.find(l => l.id === pickedId);
+            if (targetLayer) {
+              if (mode === "layiso") {
+                pushHistory();
+                for (let i = 0; i < layers.length; i++) {
+                  layers[i].visible = (layers[i].id === targetLayer.id);
+                }
+                renderLayers(layerDrawer.classList.contains("open"));
+                render();
+                const lname = getLayerDisplayName(targetLayer);
+                showToast(`"${lname}" 레이어만 표시합니다`, () => {
+                  if (historyPast.length > 0) {
+                    restoreSnapshot(historyPast.pop());
+                    updateUndoButtons();
+                  } else {
+                    for (let i = 0; i < layers.length; i++) layers[i].visible = true;
+                    renderLayers(layerDrawer.classList.contains("open"));
+                    render();
+                  }
+                });
+              } else if (mode === "layoff" && targetLayer.visible) {
+                pushHistory();
+                targetLayer.visible = false;
+                lastHiddenLayerId = targetLayer.id;
+                renderLayers(layerDrawer.classList.contains("open"));
+                render();
+                const lname = getLayerDisplayName(targetLayer);
+                showToast(i18n[lang].toastLayerHidden(lname), () => {
+                  targetLayer.visible = true;
+                  renderLayers(layerDrawer.classList.contains("open"));
+                  render();
+                });
+              }
+            }
+          } else {
+            render();
+          }
           return;
         }
         if (isPanning) {
