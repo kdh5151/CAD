@@ -2391,9 +2391,10 @@
         const { w, h } = getCanvasSize();
         const r = 56;
         // Position loupe above finger/pointer so it is never covered
+        const vGap = 76; // Float well above fingertip/point so the target point is never covered
         let lx = loupeScreenPos.x;
-        let ly = loupeScreenPos.y - r - 28;
-        if (ly - r < 8) ly = loupeScreenPos.y + r + 28;
+        let ly = loupeScreenPos.y - r - vGap;
+        if (ly - r < 8) ly = loupeScreenPos.y + r + vGap;
         lx = Math.max(r + 10, Math.min(w - r - 10, lx));
         ly = Math.max(r + 10, Math.min(h - r - 10, ly));
 
@@ -4419,8 +4420,8 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 260000;
-        const MAX_PER_INSERT = 12000;
+        const MAX_ENTITIES = 350000;
+        const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
         let xclipAppliedCount = 0;
