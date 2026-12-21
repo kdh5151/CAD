@@ -546,6 +546,11 @@
       border-color: rgba(251, 146, 60, 0.65);
       color: #fdba74;
     }
+    .tool-btn.active-layiso {
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.14);
+      box-shadow: inset 0 2px 0 #10b981;
+    }
     .tool-btn.active-layoff {
       background: rgba(248, 113, 113, 0.16);
       border-color: rgba(248, 113, 113, 0.6);
@@ -997,6 +1002,13 @@
           <line x1="1" y1="1" x2="23" y2="23"/>
         </svg>
         <span id="lblLayOff">레이어 끄기</span>
+      </button>
+      <button class="tool-btn" id="btnLayIso" data-tool="layiso">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span id="lblLayIso">레이어 분리</span>
       </button>
       <button class="tool-btn" id="btnLayers">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1753,6 +1765,8 @@
       const btnArea = document.getElementById("btnArea");
       const btnAngle = document.getElementById("btnAngle");
       const btnLayOff = document.getElementById("btnLayOff");
+      const btnLayIso = document.getElementById("btnLayIso");
+      const lblLayIso = document.getElementById("lblLayIso");
       const btnLayers = document.getElementById("btnLayers");
       const btnFit = document.getElementById("btnFit");
 
@@ -2107,47 +2121,51 @@
       }
 
       function hitTestEntity(sx, sy) {
-        const tol = 16;
+        const wPt = screenToWorld(sx, sy);
+        const wx = wPt.x, wy = wPt.y;
+        const tolW = 16 / zoom;
+        const tolSq = tolW * tolW;
+        const minX = wx - tolW, maxX = wx + tolW;
+        const minY = wy - tolW, maxY = wy + tolW;
+
+        const layerVis = new Map();
+        for (let i = 0; i < layers.length; i++) {
+          layerVis.set(layers[i].id, !!layers[i].visible);
+        }
+
+        const segHit = (x1, y1, x2, y2) => {
+          if ((x1 < minX && x2 < minX) || (x1 > maxX && x2 > maxX) ||
+              (y1 < minY && y2 < minY) || (y1 > maxY && y2 > maxY)) return false;
+          const dx = x2 - x1, dy = y2 - y1;
+          const len2 = dx * dx + dy * dy;
+          if (len2 < 1e-8) {
+            const ex = wx - x1, ey = wy - y1;
+            return ex * ex + ey * ey <= tolSq;
+          }
+          let t = ((wx - x1) * dx + (wy - y1) * dy) / len2;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          const ex = wx - (x1 + t * dx), ey = wy - (y1 + t * dy);
+          return ex * ex + ey * ey <= tolSq;
+        };
+
         for (let i = entities.length - 1; i >= 0; i--) {
           const e = entities[i];
-          if (!isLayerVisible(e.layer)) continue;
-          if (e.type === "line") {
-            const p1 = worldToScreen(e.x1, e.y1);
-            const p2 = worldToScreen(e.x2, e.y2);
-            if (distToSeg(sx, sy, p1.x, p1.y, p2.x, p2.y) <= tol) return e;
-          } else if (e.type === "rect") {
-            const p1 = worldToScreen(e.x, e.y);
-            const p2 = worldToScreen(e.x + e.w, e.y);
-            const p3 = worldToScreen(e.x + e.w, e.y + e.h);
-            const p4 = worldToScreen(e.x, e.y + e.h);
-            if (
-              distToSeg(sx, sy, p1.x, p1.y, p2.x, p2.y) <= tol ||
-              distToSeg(sx, sy, p2.x, p2.y, p3.x, p3.y) <= tol ||
-              distToSeg(sx, sy, p3.x, p3.y, p4.x, p4.y) <= tol ||
-              distToSeg(sx, sy, p4.x, p4.y, p1.x, p1.y) <= tol
-            ) return e;
-          } else if (e.type === "circle" || e.type === "arc") {
-            const c = worldToScreen(e.cx, e.cy);
-            const rPx = Math.abs(e.r * zoom);
-            const d = Math.hypot(sx - c.x, sy - c.y);
-            if (Math.abs(d - rPx) <= tol) return e;
-          } else if (e.type === "dim") {
-            const dx = e.x2 - e.x1;
-            const dy = e.y2 - e.y1;
-            const len = Math.hypot(dx, dy) || 1;
-            const nx = -dy / len;
-            const ny = dx / len;
-            const sign = e.offset >= 0 ? 1 : -1;
-            const o = Math.abs(e.offset);
-            const a = worldToScreen(e.x1, e.y1);
-            const b = worldToScreen(e.x2, e.y2);
-            const a2 = worldToScreen(e.x1 + nx * o * sign, e.y1 + ny * o * sign);
-            const b2 = worldToScreen(e.x2 + nx * o * sign, e.y2 + ny * o * sign);
-            if (
-              distToSeg(sx, sy, a.x, a.y, a2.x, a2.y) <= tol ||
-              distToSeg(sx, sy, b.x, b.y, b2.x, b2.y) <= tol ||
-              distToSeg(sx, sy, a2.x, a2.y, b2.x, b2.y) <= tol
-            ) return e;
+          if (!layerVis.get(e.layer)) continue;
+          const t = e.type;
+          if (t === "line") {
+            if (segHit(e.x1, e.y1, e.x2, e.y2)) return e;
+          } else if (t === "rect") {
+            const x0 = e.x, y0 = e.y, x1 = e.x + e.w, y1 = e.y + e.h;
+            if (x1 < minX || x0 > maxX || y1 < minY || y0 > maxY) continue;
+            if (segHit(x0, y0, x1, y0) || segHit(x1, y0, x1, y1) ||
+                segHit(x1, y1, x0, y1) || segHit(x0, y1, x0, y0)) return e;
+          } else if (t === "circle" || t === "arc") {
+            const r = e.r;
+            if (e.cx + r < minX || e.cx - r > maxX || e.cy + r < minY || e.cy - r > maxY) continue;
+            const d = Math.hypot(wx - e.cx, wy - e.cy);
+            if (Math.abs(d - r) <= tolW) return e;
+          } else if (t === "dim") {
+            if (segHit(e.x1, e.y1, e.x2, e.y2)) return e;
           }
         }
         return null;
@@ -2259,7 +2277,7 @@
         const lineBatches = new Map();
         const centerLines = [];
         const otherEntities = [];
-        const isLayoff = mode === "layoff";
+        const isLayoff = mode === "layoff" || mode === "layiso";
 
         for (let i = 0; i < entities.length; i++) {
           const e = entities[i];
@@ -2999,6 +3017,7 @@
         const t = i18n[lang];
         if (mode === "pan") statusBanner.textContent = t.statusPan;
         else if (mode === "layoff") statusBanner.textContent = t.statusLayOff;
+        else if (mode === "layiso") statusBanner.textContent = "레이어 분리: 남기고 싶은 선을 하나 탭하세요";
         else if (mode === "area") statusBanner.textContent = pendingAreaPts.length ? t.statusArea2(pendingAreaPts.length) : t.statusArea1;
         else if (mode === "angle") statusBanner.textContent = pendingAnglePts.length === 0 ? t.statusAngle1 : (pendingAnglePts.length === 1 ? t.statusAngle2 : t.statusAngle3);
         else statusBanner.textContent = pendingStart ? t.statusMeasure2 : t.statusMeasure1;
@@ -3281,8 +3300,9 @@
         btnArea.classList.toggle("active-area", mode === "area");
         btnAngle.classList.toggle("active-angle", mode === "angle");
         btnLayOff.classList.toggle("active-layoff", mode === "layoff");
+        if (btnLayIso) btnLayIso.classList.toggle("active-layiso", mode === "layiso");
         if (mode === "measure" || mode === "area" || mode === "angle") canvas.className = "measure-mode";
-        else if (mode === "layoff") canvas.className = "layoff-mode";
+        else if (mode === "layoff" || mode === "layiso") canvas.className = "layoff-mode";
         else canvas.className = "pan-active";
         updateMeasureCard();
         updateStatus();
@@ -3331,6 +3351,7 @@
       btnArea.addEventListener("click", () => setMode("area"));
       btnAngle.addEventListener("click", () => setMode("angle"));
       btnLayOff.addEventListener("click", () => setMode("layoff"));
+      if (btnLayIso) btnLayIso.addEventListener("click", () => setMode("layiso"));
 
       // Undo / Redo handlers
       btnUndo.addEventListener("click", () => {
@@ -5214,6 +5235,34 @@ ${msg}`);
           return;
         }
 
+        if (mode === "layiso") {
+          const hit = hitTestEntity(pos.x, pos.y);
+          if (hit) {
+            const targetLayer = layers.find(l => l.id === hit.layer);
+            if (targetLayer) {
+              pushHistory();
+              for (let i = 0; i < layers.length; i++) {
+                layers[i].visible = (layers[i].id === targetLayer.id);
+              }
+              hoveredLayerId = null;
+              renderLayers();
+              render();
+              const lname = getLayerDisplayName(targetLayer);
+              showToast(`"${lname}" 레이어만 표시합니다`, () => {
+                if (historyPast.length > 0) {
+                  restoreSnapshot(historyPast.pop());
+                  updateUndoButtons();
+                } else {
+                  for (let i = 0; i < layers.length; i++) layers[i].visible = true;
+                  renderLayers();
+                  render();
+                }
+              });
+            }
+          }
+          return;
+        }
+
         if (mode === "layoff") {
           const hit = hitTestEntity(pos.x, pos.y);
           if (hit) {
@@ -5280,9 +5329,14 @@ ${msg}`);
         hudX.textContent = Math.round(snapped.x);
         hudY.textContent = Math.round(snapped.y);
 
-        if (mode === "layoff") {
+        if (mode === "layoff" || mode === "layiso") {
           const hit = hitTestEntity(pos.x, pos.y);
-          hoveredLayerId = hit ? hit.layer : null;
+          const nextHover = hit ? hit.layer : null;
+          if (nextHover !== hoveredLayerId) {
+            hoveredLayerId = nextHover;
+            render();
+          }
+          return;
         }
 
         if (isMeasureHolding) {
