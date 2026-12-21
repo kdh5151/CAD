@@ -2426,14 +2426,26 @@
         ctx.setLineDash([]);
         // Finger-under marker ring (enlarged with dark halo so it is visible around fingertip)
         ctx.beginPath();
-        ctx.arc(spSnap.x, spSnap.y, 16, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
-        ctx.lineWidth = 5.5;
+        ctx.arc(spSnap.x, spSnap.y, 19, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+        ctx.lineWidth = 6;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(spSnap.x, spSnap.y, 16, 0, Math.PI * 2);
+        ctx.arc(spSnap.x, spSnap.y, 19, 0, Math.PI * 2);
         ctx.strokeStyle = isEndSnap ? "#22c55e" : (isOrthoSnap ? "#38bdf8" : "#facc15");
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        // Outer crosshair ticks around fingertip so center is unmistakable
+        ctx.beginPath();
+        ctx.moveTo(spSnap.x - 28, spSnap.y); ctx.lineTo(spSnap.x - 12, spSnap.y);
+        ctx.moveTo(spSnap.x + 12, spSnap.y); ctx.lineTo(spSnap.x + 28, spSnap.y);
+        ctx.moveTo(spSnap.x, spSnap.y - 28); ctx.lineTo(spSnap.x, spSnap.y - 12);
+        ctx.moveTo(spSnap.x, spSnap.y + 12); ctx.lineTo(spSnap.x, spSnap.y + 28);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+        ctx.lineWidth = 4.6;
+        ctx.stroke();
+        ctx.strokeStyle = isEndSnap ? "#4ade80" : (isOrthoSnap ? "#7dd3fc" : "#fef08a");
+        ctx.lineWidth = 2.2;
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(spSnap.x, spSnap.y, 3.5, 0, Math.PI * 2);
@@ -2441,19 +2453,32 @@
         ctx.fill();
         ctx.restore();
 
-        // Outer shadow
+        const drawRoundRectPath = (cx, cy, half, rad) => {
+          const x = cx - half, y = cy - half, sz = half * 2;
+          ctx.beginPath();
+          ctx.moveTo(x + rad, y);
+          ctx.lineTo(x + sz - rad, y);
+          ctx.quadraticCurveTo(x + sz, y, x + sz, y + rad);
+          ctx.lineTo(x + sz, y + sz - rad);
+          ctx.quadraticCurveTo(x + sz, y + sz, x + sz - rad, y + sz);
+          ctx.lineTo(x + rad, y + sz);
+          ctx.quadraticCurveTo(x, y + sz, x, y + sz - rad);
+          ctx.lineTo(x, y + rad);
+          ctx.quadraticCurveTo(x, y, x + rad, y);
+          ctx.closePath();
+        };
+
+        // Outer shadow (rounded square loupe)
         ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
         ctx.shadowBlur = 16;
-        ctx.beginPath();
-        ctx.arc(lx, ly, r, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(11, 16, 23, 0.68)";
+        drawRoundRectPath(lx, ly, r, 14);
+        ctx.fillStyle = "rgba(11, 16, 23, 0.72)";
         ctx.fill();
         ctx.shadowBlur = 0;
 
-        // Clip inside loupe
+        // Clip inside rounded square loupe
         ctx.save();
-        ctx.beginPath();
-        ctx.arc(lx, ly, r, 0, Math.PI * 2);
+        drawRoundRectPath(lx, ly, r, 14);
         ctx.clip();
 
         // Dynamic magnified grid (max ~8 lines regardless of zoom level)
@@ -2619,10 +2644,9 @@
 
         ctx.restore(); // end clip
 
-        // Translucent loupe ring border
-        ctx.beginPath();
-        ctx.arc(lx, ly, r, 0, Math.PI * 2);
-        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "rgba(34, 197, 94, 0.9)" : "rgba(250, 204, 21, 0.85)";
+        // Rounded square loupe border
+        drawRoundRectPath(lx, ly, r, 14);
+        ctx.strokeStyle = isEndSnap ? "rgba(34, 197, 94, 0.92)" : (isOrthoSnap ? "rgba(56, 189, 248, 0.92)" : "rgba(250, 204, 21, 0.88)");
         ctx.lineWidth = 2.2;
         ctx.stroke();
 
@@ -4219,24 +4243,26 @@
             return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
           }
         }
+        const resolveClipWorldPoly = (sf) => {
+          if (!sf || !sf.poly) return null;
+          // SPATIAL_FILTER clip_verts returned by LibreDWG on A-301~314 are already in WCS
+          // (e.g., 462428..474653, 998760..1013590). Don't double-translate!
+          const p0 = sf.poly[0];
+          const isLikelyWcs = sf.isWorld || (p0 && (Math.abs(p0.x) > 50000 || Math.abs(p0.y) > 50000));
+          const worldPoly = isLikelyWcs ? sf.poly : sf.poly.map(p => matApply(insertMat, p.x, p.y));
+          return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
+        };
         // 2. Match extensionDictionary / xdictionary handle -> SPATIAL_FILTER
         const xdictHandle = e.ownerDictionaryHardId || e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
         if (xdictHandle && rawFilters.size) {
           const key = String(xdictHandle).toUpperCase();
           const sf = rawFilters.get(key);
-          if (sf && sf.poly) {
-            const worldPoly = sf.poly.map(p => matApply(insertMat, p.x, p.y));
-            return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
-          }
+          if (sf) return resolveClipWorldPoly(sf);
         }
         // 3. Fallback match by entity handle
         const h = e.handle != null ? String(e.handle).toUpperCase() : "";
         if (h && rawFilters.has(h)) {
-          const sf = rawFilters.get(h);
-          if (sf && sf.poly) {
-            const worldPoly = sf.poly.map(p => matApply(insertMat, p.x, p.y));
-            return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
-          }
+          return resolveClipWorldPoly(rawFilters.get(h));
         }
         return null;
       }
@@ -4312,6 +4338,41 @@
           const sfTypeVal = enumObj.DWG_TYPE_SPATIAL_FILTER ?? enumObj.SPATIAL_FILTER ?? null;
           trace.push(`enum SPATIAL_FILTER=${sfTypeVal}`);
 
+          const sfPtrToPoly = new Map();
+          const dictChildToParents = new Map();
+          const dictTypeVal = enumObj.DWG_TYPE_DICTIONARY ?? enumObj.DICTIONARY ?? null;
+          if (dictTypeVal != null && libredwg && dwgPtr && typeof libredwg.dwg_getall_object_by_type === "function") {
+            try {
+              const dArr = libredwg.dwg_getall_object_by_type(dwgPtr, dictTypeVal);
+              const dLen = dArr ? (dArr.length || 0) : 0;
+              for (let di = 0; di < dLen; di++) {
+                const dp = dArr[di];
+                if (!dp) continue;
+                const dObj = toGenericObject(dp) || dp;
+                const dHandle = getHandleHexFromObj(dObj) || safeHex(dynGet(dp, "handle")) || safeHex(dynGet(dObj, "handle"));
+                const numItems = Number(dynGet(dp, "numitems")) || 0;
+                const itemsPtr = dynGet(dp, "itemhandles");
+                if (itemsPtr && numItems > 0 && dHandle && typeof libredwg.dwg_ptr_to_object_ref_array === "function") {
+                  try {
+                    const refs = libredwg.dwg_ptr_to_object_ref_array(itemsPtr, numItems);
+                    if (Array.isArray(refs)) {
+                      for (let ri = 0; ri < refs.length; ri++) {
+                        const ch = safeHex(refs[ri]);
+                        if (ch) {
+                          let plist = dictChildToParents.get(ch);
+                          if (!plist) { plist = []; dictChildToParents.set(ch, plist); }
+                          plist.push(dHandle);
+                        }
+                      }
+                    }
+                  } catch (_) {}
+                }
+              }
+              trace.push(`dictMap edges=${dictChildToParents.size}`);
+            } catch (e) {
+              trace.push("dictMap err=" + (e && e.message));
+            }
+          }
           if (sfTypeVal != null && libredwg && dwgPtr && typeof libredwg.dwg_getall_object_by_type === "function") {
             const arr = libredwg.dwg_getall_object_by_type(dwgPtr, sfTypeVal);
             const len = arr ? (arr.length ?? 0) : 0;
@@ -4386,26 +4447,69 @@
                 continue;
               }
 
-              // Walk owner handle chain up to INSERT.ownerDictionaryHardId:
-              // SPATIAL_FILTER (tio) -> Dwg_Object* -> ACAD_FILTER -> ext dict -> INSERT
+              // Walk owner handle chain using ALL available LibreDWG bindings:
+              // 1) Try dynapi "parent" / "ownerhandle" directly on tio
+              // 2) Try dwg_object_object_get_ownerhandle_object on tio AND parent
+              // 3) Store sfPtr itself for optional diagnostic trace
               const owners = [];
-              let curObj = toGenericObject(sfPtr) || sfPtr;
-              for (let hop = 0; hop < 5 && curObj; hop++) {
+              const sfHandleCandidates = [];
+              const pushOwner = (val) => {
+                const s = safeHex(val);
+                if (s && s !== "0" && !owners.includes(s)) owners.push(s);
+              };
+
+              let parentObj = dynGet(sfPtr, "parent");
+              if (parentObj && typeof parentObj === "number") {
+                pushOwner(getHandleHexFromObj(parentObj));
+                try {
+                  if (typeof libredwg.dwg_object_object_get_ownerhandle_object === "function") {
+                    const oRef = libredwg.dwg_object_object_get_ownerhandle_object(parentObj);
+                    if (oRef) pushOwner(oRef);
+                  }
+                } catch (_) {}
+              }
+              pushOwner(dynGet(sfPtr, "ownerhandle"));
+              pushOwner(dynGet(sfPtr, "handle"));
+
+              // Try walking via dwg_obj_generic_to_object / dwg_object_to_object
+              let curObj = toGenericObject(sfPtr) || parentObj || sfPtr;
+              for (let hop = 0; hop < 6 && curObj; hop++) {
                 try {
                   let objObj = 0;
                   if (typeof libredwg.dwg_object_to_object === "function") {
                     try { objObj = libredwg.dwg_object_to_object(curObj); } catch (_) {}
                   }
-                  const h = getHandleHexFromObj(objObj || curObj);
-                  if (h && !owners.includes(h)) owners.push(h);
-
+                  const probePtr = objObj || curObj;
+                  const h = getHandleHexFromObj(probePtr);
+                  if (h) {
+                    if (!owners.includes(h)) owners.push(h);
+                    if (hop === 0) sfHandleCandidates.push(h);
+                  }
                   if (typeof libredwg.dwg_object_object_get_ownerhandle_object !== "function") break;
-                  const ownerRef = libredwg.dwg_object_object_get_ownerhandle_object(objObj || curObj);
+                  const ownerRef = libredwg.dwg_object_object_get_ownerhandle_object(probePtr);
                   if (!ownerRef) break;
+                  pushOwner(ownerRef);
                   const nextRaw = (typeof libredwg.dwg_ref_object === "function") ? libredwg.dwg_ref_object(dwgPtr, ownerRef) : 0;
                   if (!nextRaw) break;
                   curObj = nextRaw;
                 } catch (_) { break; }
+              }
+
+              // Record parent/dict probe info for SF[0]
+              if (i === 0) {
+                let sfH = "";
+                try {
+                  if (typeof libredwg.dwg_object_get_handle_object === "function") sfH = safeHex(libredwg.dwg_object_get_handle_object(sfPtr));
+                } catch (_) {}
+                let dictType = enumObj.DWG_TYPE_DICTIONARY ?? enumObj.DICTIONARY ?? null;
+                let dictCnt = 0;
+                if (dictType != null && typeof libredwg.dwg_getall_object_by_type === "function") {
+                  try {
+                    const da = libredwg.dwg_getall_object_by_type(dwgPtr, dictType);
+                    dictCnt = da ? (da.length || 0) : 0;
+                  } catch (_) {}
+                }
+                trace.push(`SF[0] parent=${parentObj || 0} sfH=${sfH} dictCnt=${dictCnt} dictT=${dictType}`);
               }
 
               // Also check dynapi ownerhandle if generic walk returned empty
@@ -4418,8 +4522,18 @@
                 // Keep trace info only
               }
 
-              for (const h of owners) {
-                if (!filters.has(h)) filters.set(h, { poly, source: "raw" });
+              const expanded = new Set(owners);
+              for (let hop = 0; hop < 3; hop++) {
+                const cur = Array.from(expanded);
+                for (const ch of cur) {
+                  const plist = dictChildToParents.get(ch);
+                  if (plist) {
+                    for (const ph of plist) expanded.add(ph);
+                  }
+                }
+              }
+              for (const h of expanded) {
+                if (!filters.has(h)) filters.set(h, { poly, source: "raw", isWorld: true });
               }
               if (i < 3) {
                 const p0 = poly[0];
