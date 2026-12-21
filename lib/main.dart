@@ -99,9 +99,12 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       ..addJavaScriptChannel(
         'CadFileBridge',
         onMessageReceived: (JavaScriptMessage msg) {
-          if (msg.message == 'pick_dxf') {
+          final raw = msg.message;
+          if (raw == 'pick_dxf') {
             _pickAndSendCadFile();
+            return;
           }
+          _handleExportMessage(raw);
         },
       );
 
@@ -230,6 +233,52 @@ class _CadViewerScreenState extends State<CadViewerScreen> {
       await _dispatchPendingFile();
     } catch (e) {
       await _notifyJsError('파일 선택 오류: $e');
+    }
+  }
+
+
+  Future<void> _handleExportMessage(String raw) async {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final action = decoded['action']?.toString() ?? '';
+      final filename = decoded['filename']?.toString() ?? 'DDCAD_export.png';
+      final mimeType = decoded['mimeType']?.toString() ?? 'image/png';
+      final dataBase64 = decoded['dataBase64']?.toString() ?? '';
+      if (dataBase64.isEmpty) return;
+
+      final bytes = base64Decode(dataBase64);
+      String? msg;
+      if (action == 'save_gallery') {
+        msg = await _intentChannel.invokeMethod<String>('saveToGallery', {
+          'bytes': bytes,
+          'filename': filename,
+          'mimeType': mimeType,
+        });
+      } else if (action == 'save_pdf') {
+        msg = await _intentChannel.invokeMethod<String>('saveToDownloads', {
+          'bytes': bytes,
+          'filename': filename,
+          'mimeType': mimeType,
+        });
+      } else if (action == 'share') {
+        msg = await _intentChannel.invokeMethod<String>('shareFile', {
+          'bytes': bytes,
+          'filename': filename,
+          'mimeType': mimeType,
+        });
+      }
+      final safeMsg = jsonEncode(msg ?? '완료되었습니다');
+      await _controller?.runJavaScript(
+        'window.onNativeExportDone && window.onNativeExportDone(true, $safeMsg);',
+      );
+    } catch (e) {
+      final safeErr = jsonEncode('내보내기 오류: $e');
+      try {
+        await _controller?.runJavaScript(
+          'window.onNativeExportDone && window.onNativeExportDone(false, $safeErr);',
+        );
+      } catch (_) {}
     }
   }
 

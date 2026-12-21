@@ -2456,7 +2456,7 @@
           } else if (e.type === "text") {
             if (e.x < minWx - 5000 || e.x > maxWx + 5000 || e.y < minWy - 2000 || e.y > maxWy + 2000) continue;
             const px = Math.abs(e.height * zoom);
-            if (px >= 3.5 && px <= 96) {
+            if (px >= (skipTinyText ? 8.5 : 3.5) && px <= 96) {
               const tx = (e.x - camX) * zoom + halfW;
               const ty = halfH - (e.y - camY) * zoom;
               ctx.save();
@@ -4084,13 +4084,54 @@
         });
       });
 
+      function canvasToBase64(canvasEl, mime, quality) {
+        const dataUrl = quality !== undefined ? canvasEl.toDataURL(mime, quality) : canvasEl.toDataURL(mime);
+        return dataUrl.split(",")[1] || "";
+      }
+
+      function bytesToBase64(uint8) {
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < uint8.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, uint8.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      }
+
+      function sendNativeExport(action, filename, mimeType, dataBase64) {
+        if (window.CadFileBridge && typeof window.CadFileBridge.postMessage === "function") {
+          window.CadFileBridge.postMessage(JSON.stringify({
+            action,
+            filename,
+            mimeType,
+            dataBase64
+          }));
+          return true;
+        }
+        return false;
+      }
+
+      window.onNativeExportDone = (ok, msg) => {
+        showToast(msg || (ok ? "완료되었습니다" : "오류가 발생했습니다"));
+      };
+
       btnSaveGallery.addEventListener("click", () => {
-        if (!lastRenderedCanvas) renderSheetCanvas();
-        lastRenderedCanvas.toBlob((blob) => {
-          if (!blob) return;
-          triggerDownload(blob, `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.png`);
-          showToast(i18n[lang].toastImgSaved);
-        }, "image/png");
+        try {
+          if (!lastRenderedCanvas) renderSheetCanvas();
+          const filename = `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.png`;
+          const b64 = canvasToBase64(lastRenderedCanvas, "image/png");
+          if (sendNativeExport("save_gallery", filename, "image/png", b64)) {
+            showToast("갤러리에 저장 중...");
+            return;
+          }
+          lastRenderedCanvas.toBlob((blob) => {
+            if (!blob) return;
+            triggerDownload(blob, filename);
+            showToast(i18n[lang].toastImgSaved);
+          }, "image/png");
+        } catch (err) {
+          showToast("갤러리 저장 오류: " + (err?.message || err));
+        }
       });
 
       btnDownloadPdf.addEventListener("click", () => {
@@ -4104,7 +4145,15 @@
           const pageW = isLand ? 841.89 : 595.28;
           const pageH = isLand ? 595.28 : 841.89;
           const pdfBlob = buildPdfFromJpeg(bytes, lastRenderedCanvas.width, lastRenderedCanvas.height, pageW, pageH);
-          triggerDownload(pdfBlob, `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.pdf`);
+          const filename = `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.pdf`;
+          if (window.CadFileBridge && typeof window.CadFileBridge.postMessage === "function") {
+            pdfBlob.arrayBuffer().then((buf) => {
+              sendNativeExport("save_pdf", filename, "application/pdf", bytesToBase64(new Uint8Array(buf)));
+              showToast("PDF 저장 중...");
+            }).catch((e) => showToast(i18n[lang].toastPdfErr));
+            return;
+          }
+          triggerDownload(pdfBlob, filename);
           showToast(i18n[lang].toastPdfOk);
         } catch (err) {
           showToast(i18n[lang].toastPdfErr);
@@ -4112,21 +4161,29 @@
       });
 
       btnShareImg.addEventListener("click", async () => {
-        if (!lastRenderedCanvas) renderSheetCanvas();
-        lastRenderedCanvas.toBlob(async (blob) => {
-          if (!blob) return;
-          const fileName = `DDCAD_${pdfCtb}_${pdfOrient}.png`;
-          try {
-            const file = new File([blob], fileName, { type: "image/png" });
-            if (navigator.canShare && navigator.canShare({ files: [file] })) {
-              await navigator.share({ files: [file], title: "DDCAD" });
-              showToast(i18n[lang].toastShareOk);
-              return;
-            }
-          } catch (_) {}
-          triggerDownload(blob, fileName);
-          showToast(i18n[lang].toastShareFallback);
-        }, "image/png");
+        try {
+          if (!lastRenderedCanvas) renderSheetCanvas();
+          const fileName = `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.png`;
+          const b64 = canvasToBase64(lastRenderedCanvas, "image/png");
+          if (sendNativeExport("share", fileName, "image/png", b64)) {
+            return;
+          }
+          lastRenderedCanvas.toBlob(async (blob) => {
+            if (!blob) return;
+            try {
+              const file = new File([blob], fileName, { type: "image/png" });
+              if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                await navigator.share({ files: [file], title: "DDCAD" });
+                showToast(i18n[lang].toastShareOk);
+                return;
+              }
+            } catch (_) {}
+            triggerDownload(blob, fileName);
+            showToast(i18n[lang].toastImgSaved);
+          }, "image/png");
+        } catch (err) {
+          showToast("공유 오류: " + (err?.message || err));
+        }
       });
 
 
@@ -5046,7 +5103,7 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 360000;
+        const MAX_ENTITIES = 500000;
         const MAX_PER_INSERT = 6000;
         let currentInsertLimit = Infinity;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
@@ -5316,21 +5373,7 @@
           emitEntity(e, idMat, null, 0);
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
-        // Pass 2: prioritize lightweight sheet frames / titleblocks before dense blocks
-        // so large multi-sheet plans (A-401~ 동평면도.dwg) never lose border frames to entity caps.
-        deferredBlocks.sort((a, b) => {
-          const scoreBlock = (ins) => {
-            const nm = String(ins.name || ins.blockName || ins.block || "").toLowerCase();
-            if (/도곽|title|frame|border|sheet|form|a[0-4]|표제|양식/.test(nm)) return -1;
-            const rec = blockMap.get(String(ins.name || ins.blockName || ins.block || "")) ||
-                        blockMap.get(nm);
-            const cnt = rec && Array.isArray(rec.entities || rec.entityList || rec.children)
-              ? (rec.entities || rec.entityList || rec.children).length
-              : 500;
-            return cnt;
-          };
-          return scoreBlock(a) - scoreBlock(b);
-        });
+        // Pass 2: expand INSERT / DIMENSION blocks in original draw order with fair per-block cap
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
           currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + MAX_PER_INSERT);
