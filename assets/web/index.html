@@ -1974,7 +1974,6 @@
               inc(e.cx - e.r, e.cy - e.r); inc(e.cx + e.r, e.cy + e.r);
             }
           } else if (e.type === "text") {
-            if (skipTinyText) continue;
             inc(e.x, e.y);
           }
         }
@@ -3783,6 +3782,34 @@
         };
       }
 
+      function toPaperColor(hex, ctb) {
+        if (ctb === "mono") return "#000000";
+        if (!hex || typeof hex !== "string") return ctb === "gray" ? "#222222" : "#0f172a";
+        let r = 15, g = 23, b = 42;
+        const m6 = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+        const m3 = /^#?([0-9a-f]{3})$/i.exec(hex.trim());
+        if (m6) {
+          const v = parseInt(m6[1], 16);
+          r = (v >> 16) & 255; g = (v >> 8) & 255; b = v & 255;
+        } else if (m3) {
+          r = parseInt(m3[1][0] + m3[1][0], 16);
+          g = parseInt(m3[1][1] + m3[1][1], 16);
+          b = parseInt(m3[1][2] + m3[1][2], 16);
+        }
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (ctb === "gray") {
+          const gv = Math.min(130, Math.round(lum > 205 ? 255 - lum : lum * 0.72));
+          return `rgb(${gv},${gv},${gv})`;
+        }
+        // Color CTB: keep dark/mid colors readable on white paper, invert near-white CAD lines to dark
+        if (lum > 215) return "#0f172a";
+        if (lum > 180) {
+          const f = 0.58;
+          return `rgb(${Math.round(r * f)},${Math.round(g * f)},${Math.round(b * f)})`;
+        }
+        return `rgb(${r},${g},${b})`;
+      }
+
       function renderSheetCanvas() {
         const isLand = pdfOrient === "landscape";
         const outW = isLand ? 1684 : 1190;
@@ -3792,101 +3819,198 @@
         off.height = outH;
         const c = off.getContext("2d");
         const pal = getCtbPalette();
-        const t = i18n[lang];
 
-        c.fillStyle = pal.bg;
+        // Clean pure white page — no border frame, no header, no footer, no grid
+        c.fillStyle = "#ffffff";
         c.fillRect(0, 0, outW, outH);
 
-        c.strokeStyle = pal.frame;
-        c.lineWidth = 3;
-        c.strokeRect(36, 36, outW - 72, outH - 72);
+        // Compute world rectangle matching what is currently visible on screen
+        const vw = Math.max(1, canvas.clientWidth || window.innerWidth || 800);
+        const vh = Math.max(1, canvas.clientHeight || window.innerHeight || 600);
+        let visMinX = camX - vw / (2 * zoom);
+        let visMaxX = camX + vw / (2 * zoom);
+        let visMinY = camY - vh / (2 * zoom);
+        let visMaxY = camY + vh / (2 * zoom);
 
-        // Header
-        c.fillStyle = pal.title;
-        c.font = "700 28px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
-        c.fillText("PocketCAD 2D", 64, 86);
-        c.fillStyle = pal.muted;
-        c.font = "500 16px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
-        const nowStr = new Date().toISOString().slice(0, 16).replace("T", " ");
-        const ctbName = pdfCtb === "mono" ? t.ctbMono : (pdfCtb === "color" ? t.ctbColor : t.ctbGray);
-        c.fillText(`${nowStr}  |  Unit: mm  |  CTB: ${ctbName}`, 64, 114);
-        c.beginPath();
-        c.moveTo(36, 134); c.lineTo(outW - 36, 134);
-        c.strokeStyle = pal.grid; c.lineWidth = 2; c.stroke();
+        const hasCrop = !!(typeof viewCropRect !== "undefined" && viewCropRect);
+        if (hasCrop) {
+          visMinX = Math.max(visMinX, viewCropRect.minX);
+          visMaxX = Math.min(visMaxX, viewCropRect.maxX);
+          visMinY = Math.max(visMinY, viewCropRect.minY);
+          visMaxY = Math.min(visMaxY, viewCropRect.maxY);
+        }
 
-        // Drawing viewport
-        const drawTop = 154;
-        const footerTop = outH - 180;
-        const drawH = footerTop - drawTop - 20;
-        const drawW = outW - 120;
-        const cx0 = 60 + drawW / 2;
-        const cy0 = drawTop + drawH / 2;
-        const sScale = Math.min(drawW / 225, drawH / 160);
+        const worldW = Math.max(1e-6, visMaxX - visMinX);
+        const worldH = Math.max(1e-6, visMaxY - visMinY);
+        const padPx = 12; // tiny breathing room so edge lines aren't clipped
+        const sScale = Math.min((outW - padPx * 2) / worldW, (outH - padPx * 2) / worldH);
+        const midX = (visMinX + visMaxX) / 2;
+        const midY = (visMinY + visMaxY) / 2;
+        const cx0 = outW / 2;
+        const cy0 = outH / 2;
 
         function pw(wx, wy) {
-          return { x: cx0 + wx * sScale, y: cy0 - wy * sScale };
+          return { x: cx0 + (wx - midX) * sScale, y: cy0 - (wy - midY) * sScale };
         }
 
-        // Light grid
-        c.strokeStyle = pal.grid;
-        c.lineWidth = 1;
+        const layerById = new Map();
+        for (const l of layers) layerById.set(l.id, l);
+
+        // Clip strictly to the visible viewport rectangle
+        c.save();
+        const cp1 = pw(visMinX, visMaxY);
+        const cp2 = pw(visMaxX, visMinY);
         c.beginPath();
-        for (let gx = -120; gx <= 120; gx += 20) {
-          const pA = pw(gx, -80), pB = pw(gx, 80);
-          c.moveTo(pA.x, pA.y); c.lineTo(pB.x, pB.y);
-        }
-        for (let gy = -80; gy <= 80; gy += 20) {
-          const pA = pw(-120, gy), pB = pw(120, gy);
-          c.moveTo(pA.x, pA.y); c.lineTo(pB.x, pB.y);
-        }
-        c.stroke();
+        c.rect(cp1.x - 1, cp1.y - 1, (cp2.x - cp1.x) + 2, (cp2.y - cp1.y) + 2);
+        c.clip();
 
-        // Entities
-        for (const e of entities) {
-          if (!isLayerVisible(e.layer)) continue;
-          c.save();
-          c.strokeStyle = pal.layers[e.layer] || pal.title;
-          if (e.type === "rect") {
+        // Batch solid lines by mapped paper color for fast high-res PDF rendering
+        const colorCache = new Map();
+        function paperCol(raw) {
+          let p = colorCache.get(raw);
+          if (!p) { p = toPaperColor(raw, pdfCtb); colorCache.set(raw, p); }
+          return p;
+        }
+
+        const lineBatches = new Map();
+        const centerLines = [];
+        const otherEntities = [];
+        const lw = Math.max(0.85, Math.min(1.6, 1.05 * (sScale / Math.max(zoom, 1e-6)) * 0.65));
+
+        for (let i = 0; i < entities.length; i++) {
+          const e = entities[i];
+          const layer = layerById.get(e.layer);
+          if (!layer || !layer.visible) continue;
+
+          if (e.type === "line") {
+            const x1 = e.x1, y1 = e.y1, x2 = e.x2, y2 = e.y2;
+            if ((x1 < visMinX && x2 < visMinX) || (x1 > visMaxX && x2 > visMaxX) ||
+                (y1 < visMinY && y2 < visMinY) || (y1 > visMaxY && y2 > visMaxY)) continue;
+            const sx1 = cx0 + (x1 - midX) * sScale;
+            const sy1 = cy0 - (y1 - midY) * sScale;
+            const sx2 = cx0 + (x2 - midX) * sScale;
+            const sy2 = cy0 - (y2 - midY) * sScale;
+            const col = paperCol(layer.color);
+            if (e.layer === "centerline") {
+              centerLines.push(sx1, sy1, sx2, sy2, col);
+            } else {
+              let arr = lineBatches.get(col);
+              if (!arr) { arr = []; lineBatches.set(col, arr); }
+              arr.push(sx1, sy1, sx2, sy2);
+            }
+          } else {
+            otherEntities.push(e, layer);
+          }
+        }
+
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        c.lineWidth = lw;
+        c.setLineDash([]);
+        for (const [col, arr] of lineBatches.entries()) {
+          c.strokeStyle = col;
+          c.beginPath();
+          for (let j = 0; j < arr.length; j += 4) {
+            c.moveTo(arr[j], arr[j + 1]);
+            c.lineTo(arr[j + 2], arr[j + 3]);
+          }
+          c.stroke();
+        }
+
+        if (centerLines.length) {
+          c.lineWidth = Math.max(0.75, lw * 0.85);
+          c.setLineDash([12, 6, 3, 6]);
+          for (let j = 0; j < centerLines.length; j += 5) {
+            c.strokeStyle = centerLines[j + 4];
+            c.beginPath();
+            c.moveTo(centerLines[j], centerLines[j + 1]);
+            c.lineTo(centerLines[j + 2], centerLines[j + 3]);
+            c.stroke();
+          }
+          c.setLineDash([]);
+        }
+
+        for (let i = 0; i < otherEntities.length; i += 2) {
+          const e = otherEntities[i];
+          const layer = otherEntities[i + 1];
+          const col = paperCol(layer.color);
+          c.strokeStyle = col;
+          c.fillStyle = col;
+          c.lineWidth = lw;
+
+          if (e.type === "circle") {
+            if (e.cx + e.r < visMinX || e.cx - e.r > visMaxX || e.cy + e.r < visMinY || e.cy - e.r > visMaxY) continue;
+            const rPx = Math.max(0.5, e.r * sScale);
+            c.beginPath();
+            c.arc(cx0 + (e.cx - midX) * sScale, cy0 - (e.cy - midY) * sScale, rPx, 0, Math.PI * 2);
+            c.stroke();
+          } else if (e.type === "arc") {
+            if (e.cx + e.r < visMinX || e.cx - e.r > visMaxX || e.cy + e.r < visMinY || e.cy - e.r > visMaxY) continue;
+            const rPx = Math.max(0.5, e.r * sScale);
+            const sRad = -(e.startDeg * Math.PI) / 180;
+            const eRad = -(e.endDeg * Math.PI) / 180;
+            c.beginPath();
+            c.arc(cx0 + (e.cx - midX) * sScale, cy0 - (e.cy - midY) * sScale, rPx, sRad, eRad, true);
+            c.stroke();
+          } else if (e.type === "rect") {
+            if (e.x + e.w < visMinX || e.x > visMaxX || e.y + e.h < visMinY || e.y > visMaxY) continue;
             const p1 = pw(e.x, e.y), p2 = pw(e.x + e.w, e.y + e.h);
-            c.lineWidth = 3;
             c.strokeRect(Math.min(p1.x, p2.x), Math.min(p1.y, p2.y), Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y));
-          } else if (e.type === "line") {
-            const p1 = pw(e.x1, e.y1), p2 = pw(e.x2, e.y2);
-            c.lineWidth = e.layer === "centerline" ? 1.8 : 3;
-            if (e.layer === "centerline") c.setLineDash([14, 7, 4, 7]);
-            c.beginPath(); c.moveTo(p1.x, p1.y); c.lineTo(p2.x, p2.y); c.stroke();
-          } else if (e.type === "circle") {
-            const cc = pw(e.cx, e.cy);
-            c.lineWidth = 2.8;
-            c.beginPath(); c.arc(cc.x, cc.y, e.r * sScale, 0, Math.PI * 2); c.stroke();
+          } else if (e.type === "solid") {
+            const p = e.pts;
+            if (p && p.length >= 3) {
+              c.beginPath();
+              const p0 = pw(p[0].x, p[0].y);
+              c.moveTo(p0.x, p0.y);
+              for (let k = 1; k < p.length; k++) {
+                const pk = pw(p[k].x, p[k].y);
+                c.lineTo(pk.x, pk.y);
+              }
+              c.closePath();
+              c.fill();
+            }
+          } else if (e.type === "text") {
+            if (e.x < visMinX - worldW * 0.2 || e.x > visMaxX + worldW * 0.2 ||
+                e.y < visMinY - worldH * 0.2 || e.y > visMaxY + worldH * 0.2) continue;
+            const px = Math.abs((e.height || 100) * sScale);
+            if (px >= 3.5 && px <= 140) {
+              const tPos = pw(e.x, e.y);
+              c.save();
+              c.translate(tPos.x, tPos.y);
+              if (e.rotation) c.rotate(-e.rotation);
+              c.font = `${Math.max(5, Math.round(px))}px sans-serif`;
+              c.textBaseline = "bottom";
+              c.textAlign = "left";
+              c.fillText(e.text, 0, 0);
+              c.restore();
+            }
           } else if (e.type === "dim") {
             const dx = e.x2 - e.x1, dy = e.y2 - e.y1, len = Math.hypot(dx, dy) || 1;
             const nx = -dy / len, ny = dx / len, sign = e.offset >= 0 ? 1 : -1, o = Math.abs(e.offset);
             const a = pw(e.x1, e.y1), b = pw(e.x2, e.y2);
             const a2 = pw(e.x1 + nx * o * sign, e.y1 + ny * o * sign);
             const b2 = pw(e.x2 + nx * o * sign, e.y2 + ny * o * sign);
-            c.lineWidth = 1.6;
+            c.lineWidth = Math.max(0.8, lw * 0.9);
             c.beginPath();
             c.moveTo(a.x, a.y); c.lineTo(a2.x, a2.y);
             c.moveTo(b.x, b.y); c.lineTo(b2.x, b2.y);
             c.moveTo(a2.x, a2.y); c.lineTo(b2.x, b2.y);
             c.stroke();
-            c.fillStyle = pal.layers.dimensions;
-            c.font = "700 18px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+            c.font = "600 14px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
             c.textAlign = "center";
-            c.fillText(e.label, (a2.x + b2.x) / 2, (a2.y + b2.y) / 2 - 8);
+            c.textBaseline = "bottom";
+            c.fillText(e.text || e.label || `${fmt(len)}`, (a2.x + b2.x) / 2, (a2.y + b2.y) / 2 - 5);
           }
-          c.restore();
         }
 
-        // Measurements
+        // Measurements visible on screen
         measurements.forEach((m, i) => {
           const p1 = pw(m.a.x, m.a.y), p2 = pw(m.b.x, m.b.y);
           c.save();
-          c.strokeStyle = pal.meas; c.lineWidth = 3;
+          c.strokeStyle = pal.meas; c.lineWidth = 2.4;
           c.beginPath(); c.moveTo(p1.x, p1.y); c.lineTo(p2.x, p2.y); c.stroke();
-          c.fillStyle = pal.measText; c.font = "700 17px Inter, sans-serif"; c.textAlign = "center";
-          c.fillText(`#${i + 1}: ${fmt(Math.hypot(m.b.x - m.a.x, m.b.y - m.a.y))} mm`, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 10);
+          c.fillStyle = pal.measText; c.font = "700 18px Inter, sans-serif"; c.textAlign = "center";
+          c.fillText(`#${i + 1}: ${fmt(Math.hypot(m.b.x - m.a.x, m.b.y - m.a.y))} mm`, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 8);
           c.restore();
         });
 
@@ -3895,7 +4019,7 @@
           if (pts.length < 3) return;
           c.save();
           c.fillStyle = pal.areaFill;
-          c.strokeStyle = pal.areaStroke; c.lineWidth = 3;
+          c.strokeStyle = pal.areaStroke; c.lineWidth = 2.4;
           c.beginPath(); c.moveTo(pts[0].x, pts[0].y);
           for (let k = 1; k < pts.length; k++) c.lineTo(pts[k].x, pts[k].y);
           c.closePath(); c.fill(); c.stroke();
@@ -3909,25 +4033,14 @@
         angleMeas.forEach((ag, i) => {
           const sv = pw(ag.v.x, ag.v.y), sa = pw(ag.a.x, ag.a.y), sb = pw(ag.b.x, ag.b.y);
           c.save();
-          c.strokeStyle = pal.ang; c.lineWidth = 3;
+          c.strokeStyle = pal.ang; c.lineWidth = 2.4;
           c.beginPath(); c.moveTo(sv.x, sv.y); c.lineTo(sa.x, sa.y); c.moveTo(sv.x, sv.y); c.lineTo(sb.x, sb.y); c.stroke();
-          c.fillStyle = pal.angText; c.font = "700 17px Inter, sans-serif"; c.textAlign = "center";
-          c.fillText(`∠${i + 1}: ${fmt(calcAngleDeg(ag.v, ag.a, ag.b))}°`, sv.x, sv.y - 24);
+          c.fillStyle = pal.angText; c.font = "700 18px Inter, sans-serif"; c.textAlign = "center";
+          c.fillText(`∠${i + 1}: ${fmt(calcAngleDeg(ag.v, ag.a, ag.b))}°`, sv.x, sv.y - 20);
           c.restore();
         });
 
-        // Summary footer
-        c.strokeStyle = pal.grid; c.lineWidth = 2;
-        c.beginPath(); c.moveTo(36, footerTop); c.lineTo(outW - 36, footerTop); c.stroke();
-        c.fillStyle = pal.title; c.font = "700 18px Inter, sans-serif"; c.textAlign = "left";
-        const dSum = measurements.filter(m => m.checked !== false).reduce((a, m) => a + Math.hypot(m.b.x - m.a.x, m.b.y - m.a.y), 0);
-        const aSum = areaPolygons.filter(p => p.checked !== false).reduce((a, p) => a + calcPolygonStats(p.pts).area, 0);
-        const angSum = angleMeas.filter(g => g.checked !== false).reduce((a, g) => a + calcAngleDeg(g.v, g.a, g.b), 0);
-        c.fillText(`${t.sumDist}: ${fmt(dSum)} mm   |   ${t.sumArea}: ${formatArea(aSum)}   |   ${t.sumAngle}: ${fmt(angSum)}°`, 64, footerTop + 48);
-
-        c.fillStyle = pal.muted; c.font = "500 15px Inter, sans-serif";
-        const visLayers = layers.filter(l => l.visible).map(l => getLayerDisplayName(l)).join(", ") || "-";
-        c.fillText(`${t.layersTitle}: ${visLayers}`, 64, footerTop + 88);
+        c.restore();
 
         lastRenderedCanvas = off;
         pdfPreviewImg.src = off.toDataURL("image/png");
@@ -3975,7 +4088,7 @@
         if (!lastRenderedCanvas) renderSheetCanvas();
         lastRenderedCanvas.toBlob((blob) => {
           if (!blob) return;
-          triggerDownload(blob, `PocketCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.png`);
+          triggerDownload(blob, `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.png`);
           showToast(i18n[lang].toastImgSaved);
         }, "image/png");
       });
@@ -3991,7 +4104,7 @@
           const pageW = isLand ? 841.89 : 595.28;
           const pageH = isLand ? 595.28 : 841.89;
           const pdfBlob = buildPdfFromJpeg(bytes, lastRenderedCanvas.width, lastRenderedCanvas.height, pageW, pageH);
-          triggerDownload(pdfBlob, `PocketCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.pdf`);
+          triggerDownload(pdfBlob, `DDCAD_${pdfCtb}_${pdfOrient}_${new Date().toISOString().slice(0, 10)}.pdf`);
           showToast(i18n[lang].toastPdfOk);
         } catch (err) {
           showToast(i18n[lang].toastPdfErr);
@@ -4002,11 +4115,11 @@
         if (!lastRenderedCanvas) renderSheetCanvas();
         lastRenderedCanvas.toBlob(async (blob) => {
           if (!blob) return;
-          const fileName = `PocketCAD_${pdfCtb}_${pdfOrient}.png`;
+          const fileName = `DDCAD_${pdfCtb}_${pdfOrient}.png`;
           try {
             const file = new File([blob], fileName, { type: "image/png" });
             if (navigator.canShare && navigator.canShare({ files: [file] })) {
-              await navigator.share({ files: [file], title: "PocketCAD 2D" });
+              await navigator.share({ files: [file], title: "DDCAD" });
               showToast(i18n[lang].toastShareOk);
               return;
             }
