@@ -5011,6 +5011,22 @@
                     if (!plist.includes(dOwner)) plist.push(dOwner);
                   }
                   if (di === 0) trace.push(`dict[0] h=${dHandle} owner=${dOwner}`);
+                  // Also index DICTIONARY -> child edges via numitems / itemhandles (dwg.spec)
+                  const numItems = Number(dynGet(dp, "numitems")) || 0;
+                  const itemPtr = dynGet(dp, "itemhandles");
+                  if (dHandle && numItems > 0 && numItems < 2000 && itemPtr) {
+                    const addChildEdge = (chVal) => {
+                      const ch = safeHex(chVal);
+                      if (ch && ch !== "0") {
+                        let plist = dictChildToParents.get(ch);
+                        if (!plist) { plist = []; dictChildToParents.set(ch, plist); }
+                        if (!plist.includes(dHandle)) plist.push(dHandle);
+                      }
+                    };
+                    if (Array.isArray(itemPtr)) {
+                      for (let ii = 0; ii < itemPtr.length; ii++) addChildEdge(itemPtr[ii]);
+                    }
+                  }
                 }
               }
               trace.push(`dictMap edges=${dictChildToParents.size}`);
@@ -5067,7 +5083,7 @@
               }
 
               if (isClipOn === 0 || isClipOn === false) continue;
-              if (displayBoundary === 0) continue;
+              // NOTE: displayBoundary===0 only hides the frame line; clipping stays ACTIVE!
               if (isInverted === 1 || isInverted === true) continue;
 
               const n = Number(numPts) || 0;
@@ -5536,7 +5552,7 @@
         currentInsertLimit = MAX_ENTITIES;
         const diagLines = [];
         try {
-          diagLines.push(`entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts}`);
+          diagLines.push(`entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
