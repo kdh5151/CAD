@@ -294,7 +294,7 @@ jobs:
                                       val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                                       val outFile = File(cacheDir, safeName)
                                       outFile.writeBytes(bytes)
-                                      val uri = FileProvider.getUriForFile(this, "${{applicationContext.packageName}}.fileprovider", outFile)
+                                      val uri = FileProvider.getUriForFile(this, applicationContext.packageName + ".fileprovider", outFile)
                                       val shareIntent = Intent(Intent.ACTION_SEND).apply {{
                                           type = mimeType
                                           putExtra(Intent.EXTRA_STREAM, uri)
