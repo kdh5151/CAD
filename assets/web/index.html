@@ -2424,12 +2424,21 @@
         ctx.lineTo(lx, ly);
         ctx.stroke();
         ctx.setLineDash([]);
-        // Finger-under marker dot at exact snapped world point
+        // Finger-under marker ring (enlarged with dark halo so it is visible around fingertip)
         ctx.beginPath();
-        ctx.arc(spSnap.x, spSnap.y, 7, 0, Math.PI * 2);
-        ctx.strokeStyle = isEndSnap ? "#22c55e" : (isOrthoSnap ? "#38bdf8" : "#facc15");
-        ctx.lineWidth = 2;
+        ctx.arc(spSnap.x, spSnap.y, 16, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+        ctx.lineWidth = 5.5;
         ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(spSnap.x, spSnap.y, 16, 0, Math.PI * 2);
+        ctx.strokeStyle = isEndSnap ? "#22c55e" : (isOrthoSnap ? "#38bdf8" : "#facc15");
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(spSnap.x, spSnap.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = isEndSnap ? "#4ade80" : (isOrthoSnap ? "#7dd3fc" : "#fef08a");
+        ctx.fill();
         ctx.restore();
 
         // Outer shadow
@@ -2584,9 +2593,12 @@
 
         // Snap indicator at center of loupe
         if (activeSnap && activeSnap.kind === "end") {
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.6)";
+          ctx.lineWidth = 4.6;
+          ctx.strokeRect(lx - 9, ly - 9, 18, 18);
           ctx.strokeStyle = "#22c55e";
-          ctx.lineWidth = 2.4;
-          ctx.strokeRect(lx - 7, ly - 7, 14, 14);
+          ctx.lineWidth = 2.6;
+          ctx.strokeRect(lx - 9, ly - 9, 18, 18);
         } else {
           ctx.fillStyle = "rgba(250, 204, 21, 0.95)";
           ctx.beginPath(); ctx.arc(lx, ly, 2.8, 0, Math.PI * 2); ctx.fill();
@@ -2802,16 +2814,23 @@
                 if ((mode === "measure" || mode === "area" || mode === "angle") && activeSnap) {
           const sp = worldToScreen(activeSnap.x, activeSnap.y);
           if (activeSnap.kind === "end") {
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+            ctx.lineWidth = 5.5;
+            ctx.strokeRect(sp.x - 11, sp.y - 11, 22, 22);
             ctx.strokeStyle = "#22c55e";
-            ctx.lineWidth = 2;
-            ctx.strokeRect(sp.x - 6, sp.y - 6, 12, 12);
+            ctx.lineWidth = 3;
+            ctx.strokeRect(sp.x - 11, sp.y - 11, 22, 22);
           } else if (activeSnap.kind === "ortho") {
-            ctx.strokeStyle = "#38bdf8";
-            ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.moveTo(sp.x, sp.y - 7); ctx.lineTo(sp.x + 7, sp.y);
-            ctx.lineTo(sp.x, sp.y + 7); ctx.lineTo(sp.x - 7, sp.y);
-            ctx.closePath(); ctx.stroke();
+            ctx.moveTo(sp.x, sp.y - 13); ctx.lineTo(sp.x + 13, sp.y);
+            ctx.lineTo(sp.x, sp.y + 13); ctx.lineTo(sp.x - 13, sp.y);
+            ctx.closePath();
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
+            ctx.lineWidth = 5.2;
+            ctx.stroke();
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 2.8;
+            ctx.stroke();
           } else if (activeSnap.kind === "grid") {
             ctx.fillStyle = "rgba(56, 189, 248, 0.85)";
             ctx.beginPath();
