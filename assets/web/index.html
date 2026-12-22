@@ -5260,7 +5260,7 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 3200000;
+        const MAX_ENTITIES = 3500000;
         const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
         let currentInsertTruncated = false;
@@ -5270,6 +5270,9 @@
         let xclipTopCount = 0;
         let xclipNestedCount = 0;
         let xclipZeroCount = 0;
+        let xclipRecoveredCount = 0;
+        let xclipRawMatch = 0;
+        let xclipExtMatch = 0;
         let xclipClippedEntities = 0;
 
         function ensureLayer(name, aci = 7, isVisible = true) {
@@ -5531,6 +5534,7 @@
                   const _startClipped = xclipClippedEntities;
                   if (insClip) {
                     xclipAppliedCount++;
+                    if (insClip.source === "raw-extdict") xclipExtMatch++; else xclipRawMatch++;
                     if (depth === 0) {
                       xclipTopCount++;
                       // XCLIP'd top-level floor-plan XREFs need a larger quota than decorative blocks
@@ -5548,8 +5552,20 @@
                       break;
                     }
                   }
+                  // If an XCLIP wiped out 100% of this INSERT's entities (e.g. mismatched WCS handle),
+                  // recover it without the bad clip so entire floor plans never disappear!
                   if (insClip && parsedEntities.length === _startLen && xclipClippedEntities > _startClipped) {
                     xclipZeroCount++;
+                    xclipClippedEntities = _startClipped;
+                    currentInsertTruncated = false;
+                    xclipRecoveredCount++;
+                    for (const child of blkEnts) {
+                      emitEntity(child, childMat, lid, depth + 1, clipStack);
+                      if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) {
+                        currentInsertTruncated = true;
+                        break;
+                      }
+                    }
                   }
                   if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
                 }
@@ -5615,7 +5631,7 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v55 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(t${xclipTopCount}/n${xclipNestedCount}/z${xclipZeroCount})/${xclipClippedEntities}`);
+        diagLines.push(`v56 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(r${xclipRawMatch}/e${xclipExtMatch}/z${xclipZeroCount}/rec${xclipRecoveredCount})/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
