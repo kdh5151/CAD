@@ -4921,7 +4921,7 @@
           const p0 = sf.poly[0];
           const isLikelyWcs = sf.isWorld || (p0 && (Math.abs(p0.x) > 50000 || Math.abs(p0.y) > 50000));
           const worldPoly = isLikelyWcs ? sf.poly : sf.poly.map(p => matApply(insertMat, p.x, p.y));
-          return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly) };
+          return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly), source: sf.source || "raw" };
         };
         // 2. Match extensionDictionary / xdictionary handle -> SPATIAL_FILTER
         const xdictHandle = e.ownerDictionaryHardId || e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
@@ -5260,12 +5260,16 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 2800000;
+        const MAX_ENTITIES = 3200000;
         const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
+        let currentInsertTruncated = false;
         let truncatedInserts = 0;
         const spatialFilters = collectSpatialFilters(db, libredwg, dwgPtr);
         let xclipAppliedCount = 0;
+        let xclipTopCount = 0;
+        let xclipNestedCount = 0;
+        let xclipZeroCount = 0;
         let xclipClippedEntities = 0;
 
         function ensureLayer(name, aci = 7, isVisible = true) {
@@ -5512,15 +5516,40 @@
                   const dx = c * cSp * Math.cos(rot) - r * rSp * Math.sin(rot);
                   const dy = c * cSp * Math.sin(rot) + r * rSp * Math.cos(rot);
                   const childMat = matMul(m, matInsert(tx * flipX + dx, ty + dy, effSx, sy, rot * flipX, bx, by));
-                  const insClip = extractInsertClip(e, db, spatialFilters, childMat);
+                  let insClip = (!clipStack || clipStack.length < 4) ? extractInsertClip(e, db, spatialFilters, childMat) : null;
+                  if (insClip && insClip.source === "raw-extdict" && depth > 0) insClip = null;
+                  if (insClip && clipStack && insClip.rect) {
+                    const dup = clipStack.some(prev => prev.rect &&
+                      Math.abs(prev.rect.minX - insClip.rect.minX) < 1 &&
+                      Math.abs(prev.rect.minY - insClip.rect.minY) < 1 &&
+                      Math.abs(prev.rect.maxX - insClip.rect.maxX) < 1 &&
+                      Math.abs(prev.rect.maxY - insClip.rect.maxY) < 1);
+                    if (dup) insClip = null;
+                  }
                   const nextClipStack = insClip ? (clipStack ? [...clipStack, insClip] : [insClip]) : clipStack;
-                  if (insClip) xclipAppliedCount++;
+                  const _startLen = parsedEntities.length;
+                  const _startClipped = xclipClippedEntities;
+                  if (insClip) {
+                    xclipAppliedCount++;
+                    if (depth === 0) {
+                      xclipTopCount++;
+                      // XCLIP'd top-level floor-plan XREFs need a larger quota than decorative blocks
+                      if (currentInsertLimit < MAX_ENTITIES) {
+                        currentInsertLimit = Math.min(MAX_ENTITIES, Math.max(currentInsertLimit, parsedEntities.length + 25000));
+                      }
+                    } else {
+                      xclipNestedCount++;
+                    }
+                  }
                   for (const child of blkEnts) {
                     emitEntity(child, childMat, lid, depth + 1, nextClipStack);
                     if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) {
-                      truncatedInserts++;
+                      currentInsertTruncated = true;
                       break;
                     }
+                  }
+                  if (insClip && parsedEntities.length === _startLen && xclipClippedEntities > _startClipped) {
+                    xclipZeroCount++;
                   }
                   if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
                 }
@@ -5572,11 +5601,13 @@
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
         // Pass 2: expand INSERT / DIMENSION blocks in original draw order with balanced per-block cap
-        const effPerInsert = deferredBlocks.length > 2000 ? 10000 : MAX_PER_INSERT;
+        const effPerInsert = deferredBlocks.length > 2000 ? 12000 : MAX_PER_INSERT;
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
+          currentInsertTruncated = false;
           currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + effPerInsert);
           emitEntity(e, idMat, null, 0);
+          if (currentInsertTruncated) truncatedInserts++;
         }
         currentInsertLimit = MAX_ENTITIES;
         const diagLines = [];
@@ -5584,7 +5615,7 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v54 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
+        diagLines.push(`v55 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(t${xclipTopCount}/n${xclipNestedCount}/z${xclipZeroCount})/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
