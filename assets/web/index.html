@@ -5260,7 +5260,7 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 2400000;
+        const MAX_ENTITIES = 3500000;
         const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
         let truncatedInserts = 0;
@@ -5572,7 +5572,7 @@
           if (parsedEntities.length >= MAX_ENTITIES) break;
         }
         // Pass 2: expand INSERT / DIMENSION blocks in original draw order with balanced per-block cap
-        const effPerInsert = deferredBlocks.length > 2000 ? 7500 : MAX_PER_INSERT;
+        const effPerInsert = deferredBlocks.length > 2000 ? 20000 : MAX_PER_INSERT;
         for (const e of deferredBlocks) {
           if (parsedEntities.length >= MAX_ENTITIES) break;
           currentInsertLimit = Math.min(MAX_ENTITIES, parsedEntities.length + effPerInsert);
@@ -5584,7 +5584,7 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v52 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
+        diagLines.push(`v53 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}/${xclipClippedEntities}`);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
