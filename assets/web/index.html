@@ -4921,7 +4921,7 @@
           const p0 = sf.poly[0];
           const isLikelyWcs = sf.isWorld || (p0 && (Math.abs(p0.x) > 50000 || Math.abs(p0.y) > 50000));
           const worldPoly = isLikelyWcs ? sf.poly : sf.poly.map(p => matApply(insertMat, p.x, p.y));
-          return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly), source: sf.source || "raw" };
+          return { poly: worldPoly, rect: polyToRectIfAxisAligned(worldPoly), source: sf.source || "raw", rawPoly: sf.poly, isLikelyWcs };
         };
         // 2. Match extensionDictionary / xdictionary handle -> SPATIAL_FILTER
         const xdictHandle = e.ownerDictionaryHardId || e.extensionDictionary || e.xdictionary || e.xdicobjhandle;
@@ -5260,7 +5260,7 @@
       function convertDwgDb(db, libredwg = null, dwgPtr = null) {
         const layerMap = new Map();
         const parsedEntities = [];
-        const MAX_ENTITIES = 3500000;
+        const MAX_ENTITIES = 3200000;
         const MAX_PER_INSERT = 25000;
         let currentInsertLimit = Infinity;
         let currentInsertTruncated = false;
@@ -5270,10 +5270,11 @@
         let xclipTopCount = 0;
         let xclipNestedCount = 0;
         let xclipZeroCount = 0;
-        let xclipRecoveredCount = 0;
+        let xclipLocRecCount = 0;
         let xclipRawMatch = 0;
         let xclipExtMatch = 0;
         let xclipClippedEntities = 0;
+        const xclipZeroSamples = [];
 
         function ensureLayer(name, aci = 7, isVisible = true) {
           const id = (name || "0").toString().trim() || "0";
@@ -5552,19 +5553,38 @@
                       break;
                     }
                   }
-                  // If an XCLIP wiped out 100% of this INSERT's entities (e.g. mismatched WCS handle),
-                  // recover it without the bad clip so entire floor plans never disappear!
+                  // Safe recovery: NEVER dump unclipped XREFs across the sheet!
+                  // If WCS clip yielded 0 entities, try transforming rawPoly by childMat (local -> world).
                   if (insClip && parsedEntities.length === _startLen && xclipClippedEntities > _startClipped) {
                     xclipZeroCount++;
-                    xclipClippedEntities = _startClipped;
-                    currentInsertTruncated = false;
-                    xclipRecoveredCount++;
-                    for (const child of blkEnts) {
-                      emitEntity(child, childMat, lid, depth + 1, clipStack);
-                      if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) {
-                        currentInsertTruncated = true;
-                        break;
+                    let rescued = false;
+                    if (insClip.isLikelyWcs && insClip.rawPoly) {
+                      const localPoly = insClip.rawPoly.map(p => matApply(childMat, p.x, p.y));
+                      const localClip = { poly: localPoly, rect: polyToRectIfAxisAligned(localPoly), source: "loc" };
+                      const localStack = clipStack ? [...clipStack, localClip] : [localClip];
+                      const _tryClip = xclipClippedEntities;
+                      currentInsertTruncated = false;
+                      for (const child of blkEnts) {
+                        emitEntity(child, childMat, lid, depth + 1, localStack);
+                        if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) {
+                          currentInsertTruncated = true;
+                          break;
+                        }
                       }
+                      if (parsedEntities.length > _startLen) {
+                        xclipLocRecCount++;
+                        rescued = true;
+                      } else {
+                        xclipClippedEntities = _tryClip;
+                      }
+                    }
+                    if (!rescued && xclipZeroSamples.length < 3) {
+                      const r = insClip.rect || {};
+                      const x0 = r.minX != null ? Math.round(r.minX) : "?";
+                      const y0 = r.minY != null ? Math.round(r.minY) : "?";
+                      const x1 = r.maxX != null ? Math.round(r.maxX) : "?";
+                      const y1 = r.maxY != null ? Math.round(r.maxY) : "?";
+                      xclipZeroSamples.push(`Z[${xclipZeroSamples.length}] h=${e.handle || "?"} d=${e.ownerDictionaryHardId || "?"} ip=(${Math.round(tx)},${Math.round(ty)}) sf=(${x0},${y0}..${x1},${y1}) blk=${String(blkName).slice(0, 14)}`);
                     }
                   }
                   if (parsedEntities.length >= MAX_ENTITIES || parsedEntities.length >= currentInsertLimit) return;
@@ -5631,7 +5651,8 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v56 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(r${xclipRawMatch}/e${xclipExtMatch}/z${xclipZeroCount}/rec${xclipRecoveredCount})/${xclipClippedEntities}`);
+        diagLines.push(`v57 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(r${xclipRawMatch}/e${xclipExtMatch}/z${xclipZeroCount}/lr${xclipLocRecCount})/${xclipClippedEntities}`);
+          for (const zs of xclipZeroSamples) diagLines.push(zs);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
           const typeCounts = {};
