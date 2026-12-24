@@ -2641,9 +2641,25 @@
         const mag = 2.6;
         const zoomM = zoom * mag;
         const centerW = loupeTargetWorld;
-        const isEndSnap = activeSnap && activeSnap.kind === "end";
-        const isOrthoSnap = activeSnap && (activeSnap.kind === "ortho" || activeSnap.orthoAxis);
-        const accentStroke = isEndSnap ? "rgba(34,197,94,0.9)" : (isOrthoSnap ? "rgba(56,189,248,0.92)" : "rgba(250,204,21,0.85)");
+        const snapKind = activeSnap ? activeSnap.kind : null;
+        const isEndSnap = snapKind === "end";
+        const isIntSnap = snapKind === "int";
+        const isMidSnap = snapKind === "mid";
+        const isCenSnap = snapKind === "center";
+        const isNearSnap = snapKind === "near";
+        const isOrthoSnap = activeSnap && (snapKind === "ortho" || activeSnap.orthoAxis);
+        const snapColor = isEndSnap ? "#22c55e"
+          : (isIntSnap ? "#10b981"
+          : (isMidSnap ? "#06b6d4"
+          : (isCenSnap ? "#38bdf8"
+          : (isNearSnap ? "#facc15"
+          : (isOrthoSnap ? "#38bdf8" : "#facc15")))));
+        const snapLight = isEndSnap ? "#4ade80"
+          : (isIntSnap ? "#34d399"
+          : (isMidSnap ? "#67e8f9"
+          : (isCenSnap ? "#7dd3fc"
+          : (isOrthoSnap ? "#7dd3fc" : "#fef08a"))));
+        const accentStroke = snapColor;
 
         function wToL(wx, wy) {
           return {
@@ -2656,7 +2672,7 @@
         // Leader line connecting finger/touch dot to loupe center
         const spSnap = worldToScreen(centerW.x, centerW.y);
         ctx.save();
-        ctx.strokeStyle = isEndSnap ? "rgba(34,197,94,0.85)" : (isOrthoSnap ? "rgba(56,189,248,0.85)" : "rgba(250,204,21,0.65)");
+        ctx.strokeStyle = snapColor;
         ctx.lineWidth = 1.4;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
@@ -2672,7 +2688,7 @@
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(spSnap.x, spSnap.y, 19, 0, Math.PI * 2);
-        ctx.strokeStyle = isEndSnap ? "#22c55e" : (isOrthoSnap ? "#38bdf8" : "#facc15");
+        ctx.strokeStyle = snapColor;
         ctx.lineWidth = 3.2;
         ctx.stroke();
         // Outer crosshair ticks around fingertip so center is unmistakable
@@ -2684,7 +2700,7 @@
         ctx.strokeStyle = "rgba(0, 0, 0, 0.65)";
         ctx.lineWidth = 4.6;
         ctx.stroke();
-        ctx.strokeStyle = isEndSnap ? "#4ade80" : (isOrthoSnap ? "#7dd3fc" : "#fef08a");
+        ctx.strokeStyle = snapLight;
         ctx.lineWidth = 2.2;
         ctx.stroke();
         ctx.beginPath();
@@ -2846,41 +2862,73 @@
           ctx.restore();
         }
 
-        // Crosshair (always visible & tracks smoothly even without endpoint snap)
-        ctx.strokeStyle = activeSnap && activeSnap.kind === "end" ? "#4ade80" : "rgba(250, 204, 21, 0.9)";
-        ctx.lineWidth = 1.5;
+        // Crosshair (colored by active OSNAP type)
+        ctx.strokeStyle = activeSnap ? snapLight : "rgba(250, 204, 21, 0.9)";
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(lx - r + 10, ly); ctx.lineTo(lx - 6, ly);
-        ctx.moveTo(lx + 6, ly); ctx.lineTo(lx + r - 10, ly);
-        ctx.moveTo(lx, ly - r + 10); ctx.lineTo(lx, ly - 6);
-        ctx.moveTo(lx, ly + 6); ctx.lineTo(lx, ly + r - 10);
+        ctx.moveTo(lx - r + 10, ly); ctx.lineTo(lx - 11, ly);
+        ctx.moveTo(lx + 11, ly); ctx.lineTo(lx + r - 10, ly);
+        ctx.moveTo(lx, ly - r + 10); ctx.lineTo(lx, ly - 11);
+        ctx.moveTo(lx, ly + 11); ctx.lineTo(lx, ly + r - 10);
         ctx.stroke();
 
-        // Snap indicator at center of loupe
-        if (activeSnap && activeSnap.kind === "end") {
-          ctx.strokeStyle = "rgba(0, 0, 0, 0.6)";
-          ctx.lineWidth = 4.6;
-          ctx.strokeRect(lx - 9, ly - 9, 18, 18);
-          ctx.strokeStyle = "#22c55e";
-          ctx.lineWidth = 2.6;
-          ctx.strokeRect(lx - 9, ly - 9, 18, 18);
+        // AutoCAD-style OSNAP marker at center of loupe (end / int / mid / center / near)
+        const drawOsnap = (strokeCol, lineW) => {
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = lineW;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          if (isEndSnap) {
+            ctx.strokeRect(lx - 9, ly - 9, 18, 18);
+          } else if (isIntSnap) {
+            ctx.beginPath();
+            ctx.moveTo(lx - 9, ly - 9); ctx.lineTo(lx + 9, ly + 9);
+            ctx.moveTo(lx + 9, ly - 9); ctx.lineTo(lx - 9, ly + 9);
+            ctx.stroke();
+          } else if (isMidSnap) {
+            ctx.beginPath();
+            ctx.moveTo(lx, ly - 10);
+            ctx.lineTo(lx + 10, ly + 8);
+            ctx.lineTo(lx - 10, ly + 8);
+            ctx.closePath();
+            ctx.stroke();
+          } else if (isCenSnap) {
+            ctx.beginPath();
+            ctx.arc(lx, ly, 9, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (isNearSnap) {
+            ctx.beginPath();
+            ctx.moveTo(lx - 8, ly - 8);
+            ctx.lineTo(lx + 8, ly - 8);
+            ctx.lineTo(lx - 8, ly + 8);
+            ctx.lineTo(lx + 8, ly + 8);
+            ctx.closePath();
+            ctx.stroke();
+          }
+        };
+        if (isEndSnap || isIntSnap || isMidSnap || isCenSnap || isNearSnap) {
+          drawOsnap("rgba(0, 0, 0, 0.72)", 4.8);
+          drawOsnap(snapColor, 2.6);
+          ctx.fillStyle = snapLight;
+          ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, Math.PI * 2); ctx.fill();
         } else {
-          ctx.fillStyle = "rgba(250, 204, 21, 0.95)";
+          ctx.fillStyle = isOrthoSnap ? "#7dd3fc" : "rgba(250, 204, 21, 0.95)";
           ctx.beginPath(); ctx.arc(lx, ly, 2.8, 0, Math.PI * 2); ctx.fill();
         }
 
         // Coords & snap status pill inside bottom of loupe
         const tLoc = i18n[lang];
-        const snapTxt = activeSnap && activeSnap.kind === "int"
+        const snapTxt = isIntSnap
           ? (activeSnap.orthoAxis ? `교차·${activeSnap.orthoDeg}° ` : "교차 · ")
-          : (activeSnap && activeSnap.kind === "end"
+          : (isEndSnap
           ? (activeSnap.orthoAxis ? `${tLoc.snapEndLbl}·${activeSnap.orthoDeg}° ` : `${tLoc.snapEndLbl} · `)
-          : (activeSnap && activeSnap.kind === "mid" ? (activeSnap.orthoAxis ? `중간·${activeSnap.orthoDeg}° ` : "중간 · ")
-          : (activeSnap && activeSnap.kind === "near" ? (activeSnap.orthoAxis ? `선·${activeSnap.orthoDeg}° ` : "선 · ")
-          : (activeSnap && activeSnap.kind === "ortho" ? `${activeSnap.orthoDeg}° 추적 · ` : ""))));
+          : (isMidSnap ? (activeSnap.orthoAxis ? `중간·${activeSnap.orthoDeg}° ` : "중간 · ")
+          : (isCenSnap ? (activeSnap.orthoAxis ? `중심·${activeSnap.orthoDeg}° ` : "중심 · ")
+          : (isNearSnap ? (activeSnap.orthoAxis ? `선·${activeSnap.orthoDeg}° ` : "선 · ")
+          : (isOrthoSnap ? `${activeSnap.orthoDeg}° 추적 · ` : "")))));
         ctx.fillStyle = "rgba(15, 20, 28, 0.92)";
         ctx.fillRect(lx - 52, ly + r - 21, 104, 19);
-        ctx.fillStyle = activeSnap && (activeSnap.kind === "end" || activeSnap.kind === "int") ? "#34d399" : "#e8eef7";
+        ctx.fillStyle = (isEndSnap || isIntSnap || isMidSnap || isCenSnap) ? snapLight : "#e8eef7";
         ctx.font = "700 9.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -5651,7 +5699,7 @@
           for (const [k, v] of layerMap.entries()) {
           if (k.toLowerCase().includes("defpoints")) v.visible = false;
         }
-        diagLines.push(`v57 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(r${xclipRawMatch}/e${xclipExtMatch}/z${xclipZeroCount}/lr${xclipLocRecCount})/${xclipClippedEntities}`);
+        diagLines.push(`v58 entities=${parsedEntities.length}/${MAX_ENTITIES} inserts=${deferredBlocks.length} trunc=${truncatedInserts} xclip=${xclipAppliedCount}(r${xclipRawMatch}/e${xclipExtMatch}/z${xclipZeroCount}/lr${xclipLocRecCount})/${xclipClippedEntities}`);
           for (const zs of xclipZeroSamples) diagLines.push(zs);
           diagLines.push("db keys: " + (db ? Object.keys(db).join(", ") : "null"));
           const objArr = db && Array.isArray(db.objects) ? db.objects : (db && db.objects && typeof db.objects === "object" ? Object.values(db.objects) : []);
